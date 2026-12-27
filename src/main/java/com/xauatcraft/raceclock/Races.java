@@ -47,6 +47,9 @@ final class Races {
         final boolean neon;
         Phase phase;
         Course course;
+        List<Entrances.Level> levels;
+        long lastWaterClick = -1;
+        boolean respawning;
         Location spawn;
         Location last;
         Location checkpoint;
@@ -89,8 +92,9 @@ final class Races {
     private static final Title.Times WELCOME = Title.Times.times(Duration.ZERO, Duration.ofSeconds(2), Duration.ofMillis(300));
     private final JavaPlugin plugin;
     private final PlayerRecovery recovery;
-    private final BestTimes bestTimes;
+    final BestTimes bestTimes;
     private final Function<RaceMode, Location> entranceLocation;
+    Entrances entrances;
     final RaceAssets assets;
     final FlightGuide guide;
     private final Map<UUID, Session> sessions = new HashMap<>();
@@ -153,6 +157,10 @@ final class Races {
             }
             return;
         }
+        if (mode == RaceMode.WATER) {
+            startWater(player, old);
+            return;
+        }
         Course course = configured(player, mode);
         if (course == null) {
             return;
@@ -185,6 +193,125 @@ final class Races {
         updateQueue(queue);
         options(player, run);
         showQueue(mode, queue);
+    }
+
+    void requireWaterIdle() {
+        if (sessions.values().stream().anyMatch(s -> s.mode == RaceMode.WATER))
+            throw new IllegalArgumentException("心跳水立方正在进行，请等参赛玩家全部结束后再修改路线。");
+    }
+
+    private void startWater(Player player, Session old) {
+        long start = System.nanoTime();
+        if (entrances == null) { message(player, "需要先启用 Citizens。"); return; }
+        List<Entrances.Level> levels;
+        try {
+            levels = entrances.waterLevels();
+            if (!CitizensEntrances.safeJump(levels.getFirst().jump())) throw new IllegalArgumentException("第一关起跳点受阻。");
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            message(player, "心跳水立方未就绪。" + ex.getMessage()); return;
+        }
+        if (!removeSession(player, old, false)) return;
+        Session run = newSession(player, RaceMode.WATER, Phase.LIVE);
+        run.levels = levels;
+        try {
+            prepare(player, run, null, levels.getFirst().jump().clone());
+            player.setNoDamageTicks(0);
+            run.clock.resume(start);
+            if (!returnToCheckpoint(player, run)) return;
+            run.hud.show(player, run.clock.millis(System.nanoTime()), neon(player, run));
+            player.sendMessage(PREFIX.append(Component.text("心跳水立方已开表。按顺序点击「下一关」，右键书重试本关，计时继续。 ")).append(exit(run)));
+            waterTitle(player, run);
+        } catch (RuntimeException | IOException error) {
+            plugin.getLogger().log(Level.WARNING, "Watercube start failed", error);
+            removeSession(player, run, true);
+            message(player, "未能开始心跳水立方。");
+        }
+    }
+
+    private void waterTitle(Player p, Session run) {
+        p.showTitle(Title.title(Component.text("心跳水立方",NamedTextColor.AQUA),
+            Component.text("第 " + (run.next+1) + " / " + run.levels.size() + " 关", NamedTextColor.WHITE), WELCOME));
+    }
+
+    boolean waterLive(Player player) {
+        Session run = session(player);
+        return run != null && run.mode == RaceMode.WATER && run.phase == Phase.LIVE;
+    }
+
+    void waterDeath(Player player) {
+        Session run = session(player);
+        run.respawning = true;
+        run.lastWaterClick = tick;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline() || session(player) != run || !run.respawning) return;
+            if (player.isDead()) player.spigot().respawn();
+            else waterRevived(player);
+        });
+    }
+
+    void waterRevived(Player player) {
+        Session run = session(player);
+        run.respawning = false;
+        run.lastWaterClick = tick;
+        if (!CitizensEntrances.safeJump(run.checkpoint)) {
+            message(player, "起跳点已不可用，比赛中止。");
+            removeSession(player,run,true);
+            return;
+        }
+        if (player.getWorld() != run.checkpoint.getWorld()
+                || player.getLocation().distanceSquared(run.checkpoint) > .0001) {
+            if (!returnToCheckpoint(player, run)) return;
+        }
+        own(player, () -> assets.kit(player, RaceMode.WATER, run.token));
+        player.setNoDamageTicks(0);
+        player.setFreezeTicks(0);
+        player.setVelocity(new Vector());
+        player.setFallDistance(0);
+        updateHud(player);
+        player.sendActionBar(Component.text("已复活 · 第 " + (run.next+1) + " 关 · 计时继续", NamedTextColor.AQUA));
+    }
+
+    void retryWater(Player p) {
+        if (p.isDead()) return;
+        Session run = session(p);
+        if (run == null || run.mode != RaceMode.WATER || run.phase != Phase.LIVE) {
+            message(p, "仅心跳水立方比赛中可以重试本关。");return;
+        }
+        if (!CitizensEntrances.safeJump(run.checkpoint)) {
+            message(p, "起跳点已不可用，比赛中止。");
+            removeSession(p,run,true);return;
+        }
+        if (returnToCheckpoint(p,run)) waterTitle(p,run);
+    }
+
+    void waterNext(Player p, int number, UUID npc, Location at) {
+        long click = System.nanoTime();
+        Session run = session(p);
+        if (run == null || run.mode != RaceMode.WATER || run.phase != Phase.LIVE) {
+            message(p, "请先通过心跳水立方的开始游戏 NPC 进入。");return;
+        }
+        if (run.respawning || run.lastWaterClick == tick || p.isDead() || internal(p)) return;
+        if (number != run.next + 1 || !npc.equals(run.levels.get(run.next).npc())) {
+            message(p,"请先完成第 " + (run.next+1) + " 关。");return;
+        }
+        if (at == null || at.getWorld() != p.getWorld() || at.distanceSquared(p.getLocation()) > 36) {
+            message(p,"请靠近本关的下一关 NPC。");return;
+        }
+        run.lastWaterClick=tick;
+        if (number == run.levels.size()) {
+            finish(p,run,click);
+            settle(p,run);
+            return;
+        }
+        Location next = run.levels.get(number).jump().clone();
+        if (!CitizensEntrances.safeJump(next)) {
+            message(p,"下一关起跳点不可用，请联系管理员。");
+            removeSession(p,run,true);return;
+        }
+        if (!warp(p,next)) {message(p,"传送失败，请重试。");return;}
+        p.setVelocity(new Vector());p.setFallDistance(0);
+        run.next++;run.checkpoint=next;
+        waterTitle(p,run);
     }
 
     private boolean canJoin(Player player) {
@@ -420,19 +547,22 @@ final class Races {
                     }
                 }
                 case LIVE -> {
+                    if (run.respawning) continue;
                     if (run.boat != null && !run.boat.isValid()) {
                         run.boat = null;
                         assets.giveBoat(player, run.boatKind, run.token);
                     }
                     if (player.getLocation().getY() < player.getWorld().getMinHeight() - 4) {
-                        if (run.mode == RaceMode.PARKOUR) {
+                        if (run.mode == RaceMode.WATER) {
+                            retryWater(player);
+                        } else if (run.mode == RaceMode.PARKOUR) {
                             returnToCheckpoint(player, run);
                         } else {
                             rewind(player, run, now);
                         }
                     } else if (run.mode == RaceMode.PARKOUR) {
                         plate(player, player.getLocation());
-                    } else {
+                    } else if (run.mode != RaceMode.WATER) {
                         move(player, position(player, run), now);
                     }
                     if (run.phase == Phase.LIVE) {
@@ -641,7 +771,7 @@ final class Races {
 
     void move(Player player, Location to, long now) {
         Session run = session(player);
-        if (run == null || run.phase != Phase.LIVE || run.mode == RaceMode.PARKOUR || internal(player)
+        if (run == null || run.phase != Phase.LIVE || run.mode == RaceMode.PARKOUR || run.mode == RaceMode.WATER || internal(player)
                 || to.getWorld() != run.course.world()) {
             return;
         }
@@ -803,6 +933,11 @@ final class Races {
         cleanup(player, run);
         if (!restore(player)) {
             run.deadline = tick + 40;
+            return;
+        }
+        if (run.mode == RaceMode.WATER) {
+            player.sendMessage(PREFIX.append(Component.text("心跳水立方已通关。 ")).append(home(run)));
+            removeSession(player, run, true);
             return;
         }
         run.phase = Phase.RESULT;

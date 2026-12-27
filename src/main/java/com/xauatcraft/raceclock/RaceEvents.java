@@ -1,6 +1,7 @@
 package com.xauatcraft.raceclock;
 
 import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -169,6 +170,11 @@ final class RaceEvents implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     void damage(EntityDamageEvent event) {
         if (event.getEntity() instanceof Player victim && races.protectedPlayer(victim)) {
+            if (races.waterLive(victim) && event.getFinalDamage() > 0 && !victim.isDead()) {
+                // Preserve the original damage source and Paper's normal death lifecycle.
+                event.setDamage(Math.max(event.getDamage(), (victim.getHealth() + victim.getAbsorptionAmount() + 1) * 100));
+                return;
+            }
             event.setCancelled(true);
             return;
         }
@@ -218,9 +224,10 @@ final class RaceEvents implements Listener {
             if (run.mode == RaceMode.ELYTRA && player.isGliding() && races.assets.usable(event.getItem(), Material.FIREWORK_ROCKET, run.token)) {
                 return;
             }
-            if (run.mode == RaceMode.PARKOUR && races.assets.usable(event.getItem(), Material.ENCHANTED_BOOK, run.token)) {
+            if ((run.mode == RaceMode.PARKOUR || run.mode == RaceMode.WATER) && races.assets.usable(event.getItem(), Material.ENCHANTED_BOOK, run.token)) {
                 event.setCancelled(true);
-                races.returnToCheckpoint(player, run);
+                if (run.mode == RaceMode.WATER) races.retryWater(player);
+                else races.returnToCheckpoint(player, run);
                 return;
             }
             if (run.mode == RaceMode.BOAT && action == Action.RIGHT_CLICK_BLOCK && event.getClickedBlock() != null
@@ -234,6 +241,7 @@ final class RaceEvents implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     void useEntity(PlayerInteractEntityEvent event) {
+        if (races.entrances != null && races.entrances.managed(event.getRightClicked())) return;
         if (races.protectedPlayer(event.getPlayer()) && !(event.getRightClicked() instanceof Boat boat
                 && races.ownBoat(event.getPlayer(), boat) && races.session(event.getPlayer()).phase == Races.Phase.LIVE)) {
             event.setCancelled(true);
@@ -281,13 +289,35 @@ final class RaceEvents implements Listener {
             event.setKeepInventory(true);
             event.getDrops().clear();
             event.setKeepLevel(true);
+            if (races.waterLive(event.getEntity())) {
+                event.setDroppedExp(0);
+                event.deathMessage(null);
+                races.waterDeath(event.getEntity());
+                return;
+            }
         }
         races.disconnect(event.getEntity());
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST)
+    void waterSpawn(PlayerRespawnEvent event) {
+        var player = event.getPlayer();
+        if (races.waterLive(player) && races.session(player).respawning) {
+            Location point = races.session(player).checkpoint;
+            if (CitizensEntrances.safeJump(point)) event.setRespawnLocation(point.clone());
+        }
+    }
+
     @EventHandler
     void respawn(PlayerPostRespawnEvent event) {
-        Bukkit.getScheduler().runTask(plugin, () -> races.restore(event.getPlayer()));
+        Player player = event.getPlayer();
+        if (races.waterLive(player) && races.session(player).respawning) {
+            races.waterRevived(player);
+            return;
+        }
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (player.isOnline() && races.session(player) == null) races.restore(player);
+        });
     }
 
     @EventHandler

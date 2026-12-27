@@ -75,9 +75,9 @@ final class RaceAssets {
             ItemStack[] storage = inventory.getStorageContents();
             Arrays.setAll(storage, slot -> rockets.clone());
             inventory.setStorageContents(storage);
-        } else if (mode == RaceMode.PARKOUR) {
+        } else if (mode == RaceMode.PARKOUR || mode == RaceMode.WATER) {
             ItemStack guide = item(Material.ENCHANTED_BOOK, 1, token);
-            guide.editMeta(meta -> meta.displayName(Component.text("返回上一存档点")));
+            guide.editMeta(meta -> meta.displayName(Component.text(mode == RaceMode.WATER ? "重试本关" : "返回上一存档点")));
             inventory.setItem(0, guide);
         }
     }

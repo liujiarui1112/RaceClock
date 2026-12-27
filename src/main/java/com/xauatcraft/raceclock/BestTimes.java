@@ -69,6 +69,41 @@ final class BestTimes {
         return entries.get(new Key(mode.id, id));
     }
 
+    List<Entry> matching(String nameOrId, RaceMode mode) {
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(nameOrId);
+            if (!uuid.toString().equalsIgnoreCase(nameOrId)) throw new IllegalArgumentException();
+        } catch (IllegalArgumentException notId) {
+            var ids = entries.values().stream().filter(e -> e.playerName.equalsIgnoreCase(nameOrId))
+                    .map(Entry::playerUuid).distinct().toList();
+            if (ids.size() > 1) throw new IllegalArgumentException("此名字对应多个 UUID，请用 UUID 指定玩家。");
+            if (ids.isEmpty()) return List.of();
+            uuid = ids.getFirst();
+        }
+        UUID target = uuid;
+        return entries.values().stream().filter(e -> e.playerUuid.equals(target) &&
+                (mode == null || e.gameId.equals(mode.id))).sorted(Comparator.comparing(Entry::gameId)).toList();
+    }
+
+    void delete(List<Entry> confirmed) throws IOException {
+        if (confirmed.isEmpty()) throw new IllegalArgumentException("没有匹配的成绩。");
+        for (var e : confirmed) {
+            if (!e.equals(entries.get(new Key(e.gameId, e.playerUuid))))
+                throw new IllegalArgumentException("成绩已变化，请重新查询。");
+        }
+        boolean pending = dirty;
+        confirmed.forEach(e -> entries.remove(new Key(e.gameId, e.playerUuid)));
+        dirty = true;
+        try {
+            flush();
+        } catch (IOException | RuntimeException failure) {
+            confirmed.forEach(e -> entries.put(new Key(e.gameId, e.playerUuid), e));
+            dirty = pending;
+            throw failure;
+        }
+    }
+
     void flush() throws IOException {
         if (!dirty) {
             return;

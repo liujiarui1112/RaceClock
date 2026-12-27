@@ -28,9 +28,11 @@ import java.util.HashMap;
 import java.util.UUID;
 
 final class RaceCommands implements TabExecutor, Listener {
+    private record PendingDelete(String target, String scope, long when, List<BestTimes.Entry> rows) {}
+    private final Map<String,PendingDelete> deletes = new HashMap<>();
     private record Selector(UUID player, RaceMode mode) {}
     private record Selection(Course.Point first, Course.Point second) {}
-    private static final List<String> MODES = List.of("elytra", "iceboat", "parkour");
+    private static final List<String> MODES = List.of("elytra", "iceboat", "parkour", "watercube");
     private final JavaPlugin plugin;
     private final Races races;
     private final Entrances entrances;
@@ -57,9 +59,11 @@ final class RaceCommands implements TabExecutor, Listener {
 
     private void run(CommandSender sender, String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour> 加入，leave 退出，return <玩法> 返回该入口，hud <text|neon> 切换显示。"));
+            sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour|watercube> 加入，leave 退出，return <玩法> 返回该入口，hud <text|neon> 切换显示。"));
             if (sender.hasPermission("raceclock.admin")) {
+                sender.sendMessage(Component.text("/raceclock admin delete <玩家名或UUID> <玩法或all> 预览待删除成绩。"));
                 sender.sendMessage(Component.text("/raceclock admin <玩法> wand、pos1、pos2、start、finish、checkpoint、npc、check。"));
+                sender.sendMessage(Component.text("/raceclock admin watercube npc set|remove、jump 编号 set|remove、next 编号 set|remove、list、check。"));
                 sender.sendMessage(Component.text("/raceclock admin elytra arrow add|set|list|remove|preview|off 设置飞行指引。"));
                 sender.sendMessage(Component.text("/raceclock admin iceboat facing [show|reset|角度] 设置冰船起点朝向。"));
             }
@@ -68,7 +72,7 @@ final class RaceCommands implements TabExecutor, Listener {
         String token = args.length == 2 ? args[1] : null;
         switch (args[0].toLowerCase(Locale.ROOT)) {
             case "join" -> {
-                require(args.length == 2, "用法 /raceclock join <elytra|iceboat|parkour>。");
+                require(args.length == 2, "用法 /raceclock join <elytra|iceboat|parkour|watercube>。");
                 races.join(player(sender), RaceMode.parse(args[1]));
             }
             case "solo", "multi" -> {
@@ -95,16 +99,59 @@ final class RaceCommands implements TabExecutor, Listener {
                 races.updateHud(player);
                 Races.message(player, "已切换为" + (mode.equals("neon") ? "霓虹计时器。请启用合并资源包。" : "原版文字计时器。"));
             }
+            case "retry" -> races.retryWater(player(sender));
             case "admin" -> admin(sender, args);
             default -> throw new IllegalArgumentException("用 /raceclock 查看命令。");
         }
     }
 
+    private void deleteRecords(CommandSender sender, String[] args) {
+        require(args.length == 4 || args.length == 5 && args[4].equalsIgnoreCase("confirm"),
+            "用法 /raceclock admin delete <玩家名或UUID> <elytra|iceboat|parkour|watercube|all> [confirm]");
+        String owner = sender instanceof Player p ? "p:" + p.getUniqueId() : "s:" + sender.getName();
+        String target = args[2];
+        String scope = args[3].toLowerCase(Locale.ROOT);
+        RaceMode mode = scope.equals("all") ? null : RaceMode.parse(scope);
+        long now = System.nanoTime();
+        deletes.values().removeIf(d -> now - d.when > 60_000_000_000L);
+        var selected = races.bestTimes.matching(target,mode);
+        require(!selected.isEmpty(), "没有找到该玩家的对应成绩。可用成绩文件中的 UUID 查询。");
+        if (args.length == 4) {
+            deletes.put(owner, new PendingDelete(target,scope,now,selected));
+            sender.sendMessage("待删除的玩家 UUID 为 " + selected.getFirst().playerUuid());
+            for (var row : selected)
+                sender.sendMessage(row.playerName() + "  " + RaceMode.parse(row.gameId()).label + "  " + RaceRules.time(row.bestTimeMs()));
+            String cmd = "/raceclock admin delete " + target + " " + scope + " confirm";
+            sender.sendMessage(Component.text("共 " + selected.size() + " 条。60 秒内点击确认删除，或输入 " + cmd,
+                    net.kyori.adventure.text.format.NamedTextColor.RED)
+                .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(cmd)));
+            return;
+        }
+        var d = deletes.remove(owner);
+        require(d != null && d.target.equalsIgnoreCase(target) && d.scope.equals(scope) && d.rows.equals(selected),
+                "确认已过期、目标不符或成绩已改变。请去掉 confirm 重新查询。");
+        try {
+            races.bestTimes.delete(selected);
+        } catch (java.io.IOException failure) {
+            plugin.getLogger().log(java.util.logging.Level.SEVERE,"成绩删除写入失败",failure);
+            throw new IllegalStateException("写入失败，保留原成绩。");
+        }
+        plugin.getLogger().info(sender.getName()+" 删除成绩 "+selected.getFirst().playerUuid()+" "+scope+" "+selected.size()+" 条");
+        sender.sendMessage("已删除 " + target + " 的 " + selected.size() + " 条成绩。");
+        ((RaceClockPlugin)plugin).refreshRankings();
+    }
+
     private void admin(CommandSender sender, String[] args) {
         require(sender.hasPermission("raceclock.admin"), "需要 raceclock.admin 权限。");
-        require(args.length >= 3, "用法 /raceclock admin <elytra|iceboat|parkour> <操作>。");
+        if (args.length > 1 && args[1].equalsIgnoreCase("delete")) { deleteRecords(sender,args); return; }
+        require(args.length >= 3, "用法 /raceclock admin <elytra|iceboat|parkour|watercube> <操作>。");
         RaceMode mode = RaceMode.parse(args[1]);
         String action = args[2].toLowerCase(Locale.ROOT);
+        if (mode == RaceMode.WATER) {
+            require(entrances != null, "心跳水立方需要 Citizens。");
+            if (!action.equals("npc")) { entrances.waterCommand(sender, args); return; }
+            races.requireWaterIdle();
+        }
         switch (action) {
             case "arrow" -> {
                 require(mode == RaceMode.ELYTRA, "只有飞行大赛支持路线箭头。");
@@ -382,7 +429,7 @@ final class RaceCommands implements TabExecutor, Listener {
         }
         var values = new ArrayList<String>();
         if (args.length == 1) {
-            values.addAll(List.of("join", "leave", "return", "solo", "multi", "hud"));
+            values.addAll(List.of("join", "leave", "return", "solo", "multi", "hud", "retry"));
             if (sender.hasPermission("raceclock.admin")) { values.add("admin"); }
         } else if (args.length == 2 && (args[0].equalsIgnoreCase("join") || args[0].equalsIgnoreCase("return"))) {
             values.addAll(MODES);
@@ -391,6 +438,15 @@ final class RaceCommands implements TabExecutor, Listener {
         } else if (args[0].equalsIgnoreCase("admin") && sender.hasPermission("raceclock.admin")) {
             if (args.length == 2) {
                 values.addAll(MODES);
+                values.add("delete");
+            } else if (args[1].equalsIgnoreCase("delete")) {
+                if (args.length == 3) org.bukkit.Bukkit.getOnlinePlayers().forEach(p -> values.add(p.getName()));
+                if (args.length == 4) {values.addAll(MODES);values.add("all");}
+                if (args.length == 5) values.add("confirm");
+            } else if (args[1].equalsIgnoreCase("watercube") && args.length==3) {
+                values.addAll(List.of("npc","jump","next","check","list"));
+            } else if (args[1].equalsIgnoreCase("watercube") && args.length==5) {
+                values.addAll(List.of("set","remove"));
             } else if (args.length == 3) {
                 values.addAll(List.of("wand", "pos1", "pos2", "start", "finish", "checkpoint", "npc", "check"));
                 if (args[1].equalsIgnoreCase("iceboat")) { values.add("facing"); }

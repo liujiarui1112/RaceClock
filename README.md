@@ -1,19 +1,19 @@
 # 竞速计时 · RaceClock
 
-**1.1.0** · Minecraft Java 26.2 · Paper · Java 25
+**2.0.1** · Minecraft Java 26.2 · Paper · Java 25
 
 为鞘翅飞行、冰船和跑酷等比赛提供赛道管理、个人计时与成绩记录。
 
-[下载本版](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.1.0) · [全部版本](https://github.com/liujiarui1112/RaceClock/releases) · [更新记录](CHANGELOG.md) · [SHA-256](SHA256SUMS.txt)
+[下载本版](https://github.com/liujiarui1112/RaceClock/releases/tag/v2.0.1) · [全部版本](https://github.com/liujiarui1112/RaceClock/releases) · [更新记录](CHANGELOG.md) · [SHA-256](SHA256SUMS.txt)
 
 ## 本版内容
 
-加入飞行引导箭头的设置、预览与关闭功能。
+包含四项竞速、内置排行榜与成绩删除确认。保留的 2.0.1 构建早于此处的 2.0.0 公共模块构建，两版分支分别保留。
 
 | 文件 | 用途 |
 | --- | --- |
-| [RaceClock-1.1.0-paper26.2.jar](https://github.com/liujiarui1112/RaceClock/releases/download/v1.1.0/RaceClock-1.1.0-paper26.2.jar) | 服务端插件 |
-| [RaceClock-1.x-HUD-mc26.2.zip](https://github.com/liujiarui1112/RaceClock/releases/download/v1.1.0/RaceClock-1.x-HUD-mc26.2.zip) | 可选的客户端界面包 |
+| [RaceClock-2.0.1-paper26.2.jar](https://github.com/liujiarui1112/RaceClock/releases/download/v2.0.1/RaceClock-2.0.1-paper26.2.jar) | 服务端插件 |
+| [RaceClock-2.x-HUD-mc26.2.zip](https://github.com/liujiarui1112/RaceClock/releases/download/v2.0.1/RaceClock-2.x-HUD-mc26.2.zip) | 可选的客户端界面包 |
 
 ## 快速开始
 
@@ -27,8 +27,14 @@
 
 管理员需要 `raceclock.admin` 权限。先用 `/raceclock admin elytra wand` 领取工具，选择赛道区域，依次保存 `start`、各个 `checkpoint` 和 `finish`，再执行 `/raceclock admin elytra check` 检查。冰船和跑酷使用 `iceboat` 和 `parkour`。
 
+本版还支持 `watercube`。计时和排行在同一插件中运行，升级前移走独立的 RaceRankings，保留原有成绩与恢复数据。
+
 ## 构建
 
 使用 JDK 25 和 Maven 3.9，在仓库根目录执行 `mvn -B package`。产物位于 `target/`。
+
+## 版本说明
+
+本版从早期计时器、排行榜源码和保留的插件 JAR 恢复，使用原构建的 Maven 配置与插件资源。JDK 25 重新编译的 47 个生产类及插件资源与原 JAR 逐字节一致。原始注释、排版与测试文件未能完整保留。
 
 [仙建 Minecraft 项目目录](https://github.com/liujiarui1112/XAUAT-mod)
