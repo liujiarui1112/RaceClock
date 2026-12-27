@@ -30,6 +30,8 @@ final class CitizensEntrances implements Entrances, Listener {
             for(RaceMode mode:RaceMode.values()){
                 NPC entry=lookup(mode);
                 if(entry!=null)ids.add(entry.getUniqueId());
+                NPC portal = portal(mode);
+                if (portal != null) ids.add(portal.getUniqueId());
             }
             return ids;
         });
@@ -40,6 +42,10 @@ final class CitizensEntrances implements Entrances, Listener {
 
     private NPC lookup(RaceMode mode) {
         return at(mode.path() + ".npc");
+    }
+
+    private NPC portal(RaceMode mode) {
+        return mode.supportsPortal() ? at(mode.path() + ".portal") : null;
     }
 
     private NPC at(String path) {
@@ -55,8 +61,27 @@ final class CitizensEntrances implements Entrances, Listener {
     }
 
     @Override
-    public void place(Player player, RaceMode mode) {
-        placeAt(player, mode.path()+".npc", mode==RaceMode.WATER?"开始游戏":"加入"+mode.label);
+    public void configureNpc(CommandSender sender, RaceMode mode, boolean portal, String action) {
+        if (portal && !mode.supportsPortal()) throw new IllegalArgumentException("只有飞行大赛和冰船狂飙支持传送入口。");
+        String path = mode.path() + (portal ? ".portal" : ".npc");
+        String label = mode.label + (portal ? "传送 NPC" : "报名 NPC");
+        switch (action.toLowerCase(Locale.ROOT)) {
+            case "set" -> {
+                if (!(sender instanceof Player player)) throw new IllegalArgumentException("请站在入口位置执行。");
+                placeAt(player, path, mode.entranceLabel());
+                GameChat.send(sender, "已设置" + label + "。");
+            }
+            case "remove" -> {
+                removeAt(path);
+                GameChat.send(sender, "已移除" + label + "。");
+            }
+            case "show" -> {
+                NPC npc = at(path);
+                GameChat.send(sender, label + " " + (npc == null ? "未设置" : describe(npc.getStoredLocation())));
+                if (portal) GameChat.send(sender, "传送目标 " + describe(races.returnPoint(mode)));
+            }
+            default -> throw new IllegalArgumentException("请用 set、show 或 remove 管理" + label + "。");
+        }
     }
 
     private void placeAt(Player player, String path, String label) {
@@ -65,6 +90,8 @@ final class CitizensEntrances implements Entrances, Listener {
         boolean created = npc == null;
         if (created) {
             npc = registry.createNPC(EntityType.PLAYER, label);
+        } else {
+            rename(npc, label);
         }
         npc.setProtected(true);
         style.apply(npc);
@@ -80,20 +107,19 @@ final class CitizensEntrances implements Entrances, Listener {
             throw new IllegalStateException("Citizens 未能在当前位置生成 NPC。");
         }
         plugin.getConfig().set(path + ".uuid", npc.getUniqueId().toString());
-        if (path.endsWith(".npc")) Arrival.write(plugin.getConfig(), path + ".location", spot);
+        if (path.endsWith(".npc") || path.endsWith(".portal")) Arrival.write(plugin.getConfig(), path + ".location", spot);
         else plugin.getConfig().set(path + ".location", spot);
         plugin.saveConfig();
         registry.saveToStore();
     }
 
-    @Override
-    public void remove(RaceMode mode) {
-        NPC npc = lookup(mode);
+    private void removeAt(String path) {
+        NPC npc = at(path);
         if (npc != null) {
             npc.destroy();
             CitizensAPI.getNPCRegistry().saveToStore();
         }
-        plugin.getConfig().set(mode.path() + ".npc", null);
+        plugin.getConfig().set(path, null);
         plugin.saveConfig();
     }
 
@@ -127,6 +153,12 @@ final class CitizensEntrances implements Entrances, Listener {
                 races.join(event.getClicker(), mode);
                 return;
             }
+            NPC portal = portal(mode);
+            if (portal != null && portal.getUniqueId().equals(event.getNPC().getUniqueId())) {
+                event.setCancelled(true);
+                races.returnToEntrance(event.getClicker(), mode);
+                return;
+            }
         }
     }
 
@@ -148,20 +180,31 @@ final class CitizensEntrances implements Entrances, Listener {
     }
 
     @EventHandler
+    public void enabled(net.citizensnpcs.api.event.CitizensEnableEvent event) {
+        plugin.getServer().getScheduler().runTask(plugin, this::syncLabels);
+    }
+
+    @EventHandler
     public void reloaded(net.citizensnpcs.api.event.CitizensReloadEvent event) {
         plugin.getServer().getScheduler().runTask(plugin, this::syncLabels);
     }
 
+    private static boolean rename(NPC npc, String label) {
+        if (npc == null || label.equals(npc.getName())) return false;
+        npc.setName(label);
+        return true;
+    }
+
     private void syncLabels() {
-        var levels = numbers();
         boolean changed = false;
+        for (RaceMode mode : RaceMode.values()) {
+            changed |= rename(lookup(mode), mode.entranceLabel());
+            changed |= rename(portal(mode), mode.entranceLabel());
+        }
+        var levels = numbers();
         for (int n : levels) {
             NPC npc = at(ROOT + "." + n + ".next");
-            String label = n == levels.last() ? "结束游戏" : "下一关";
-            if (npc != null && !label.equals(npc.getName())) {
-                npc.setName(label);
-                changed = true;
-            }
+            changed |= rename(npc, n == levels.last() ? "结束游戏" : "下一关");
         }
         if (changed) CitizensAPI.getNPCRegistry().saveToStore();
     }
@@ -179,7 +222,7 @@ final class CitizensEntrances implements Entrances, Listener {
         var npc=CitizensAPI.getNPCRegistry().getNPC(entity);
         if(npc==null)return false;
         if(stages.containsKey(npc.getUniqueId()))return true;
-        for(var mode:RaceMode.values())if(npc.equals(lookup(mode)))return true;
+        for (RaceMode mode : RaceMode.values()) if (npc.equals(lookup(mode)) || npc.equals(portal(mode))) return true;
         return false;
     }
 
@@ -191,7 +234,7 @@ final class CitizensEntrances implements Entrances, Listener {
     @Override public List<Level> waterLevels(){
         var start=lookup(RaceMode.WATER);
         if(start==null||start.getStoredLocation()==null||!start.getStoredLocation().isWorldLoaded())
-            throw new IllegalArgumentException("请先设置有效的开始游戏 NPC。");
+            throw new IllegalArgumentException("请先设置有效的「" + RaceMode.WATER.entranceLabel() + "」入口 NPC。");
         var ids=numbers();
         if(ids.isEmpty())throw new IllegalArgumentException("缺少第 1 关。");
         var levels=new ArrayList<Level>();
@@ -222,10 +265,16 @@ final class CitizensEntrances implements Entrances, Listener {
             var levels=waterLevels();
             for(int i=0;i<levels.size();i++)if(!safeJump(levels.get(i).jump()))
                 throw new IllegalArgumentException("第 "+(i+1)+" 关起跳点受阻或缺少支撑。");
-            GameChat.send(sender, "心跳水立方共 "+levels.size()+" 关，检查通过。最后一关点击「结束游戏」完赛。");return;
+            GameChat.send(sender, "心跳水立方共 "+levels.size()+" 关，路线检查通过。最后一关点击「结束游戏」完赛并返回大厅。");
+            try {
+                RaceClockPlugin.DESTINATIONS.lobby(plugin);
+            } catch (IllegalStateException missing) {
+                GameChat.send(sender, "大厅不可用，请在目标位置执行 /raceclock admin lobby set。");
+            }
+            return;
         }
         if(op.equals("list")){
-            GameChat.send(sender, "开始游戏 NPC "+describe(location(RaceMode.WATER)));
+            GameChat.send(sender, RaceMode.WATER.entranceLabel()+" NPC "+describe(location(RaceMode.WATER)));
             for(int i:numbers()){
                 String path=ROOT+"."+i;
                 var npc=at(path+".next");

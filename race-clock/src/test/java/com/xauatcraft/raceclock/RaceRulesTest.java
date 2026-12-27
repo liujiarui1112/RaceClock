@@ -12,6 +12,41 @@ import static org.junit.jupiter.api.Assertions.*;
 class RaceRulesTest {
     @TempDir Path data;
 
+    @Test void portalIsAvailableOnlyForTheTwoQueueModes() {
+        assertTrue(RaceMode.ELYTRA.supportsPortal());
+        assertTrue(RaceMode.BOAT.supportsPortal());
+        assertFalse(RaceMode.PARKOUR.supportsPortal());
+        assertFalse(RaceMode.WATER.supportsPortal());
+    }
+
+    @Test void entranceNamesDoNotChangeScoreboardTitles() {
+        assertEquals("加入飞行大赛", RaceMode.ELYTRA.entranceLabel());
+        assertEquals("加入冰船狂飙", RaceMode.BOAT.entranceLabel());
+        assertEquals("加入跑酷王国", RaceMode.PARKOUR.entranceLabel());
+        assertEquals("加入心跳水立方", RaceMode.WATER.entranceLabel());
+        assertEquals("心跳水立方", RaceMode.WATER.label);
+    }
+
+    @Test void onlyCompletedWatercubeUsesOneLobbyLink() {
+        for (RaceMode mode : RaceMode.values()) {
+            var session = new Races.Session(mode, Races.Phase.LIVE, null, false);
+            for (boolean finished : new boolean[]{false, true}) {
+                var expected = finished && mode == RaceMode.WATER
+                        ? com.xauatcraft.minigame.GameChat.link("返回大厅", "/raceclock lobby " + session.token)
+                        : com.xauatcraft.minigame.GameChat.controls("/raceclock", finished, mode.id, session.token);
+                assertEquals(expected, Races.controls(session, finished));
+            }
+        }
+    }
+
+    @Test void manualExitAlwaysOffersBothDestinations() {
+        for (RaceMode mode : RaceMode.values()) {
+            var run = new Races.Session(mode, Races.Phase.LIVE, null, false);
+            assertEquals(com.xauatcraft.minigame.GameChat.controls("/raceclock", true, mode.id, run.token),
+                    Races.exitControls(run));
+        }
+    }
+
     @Test void arrowMatchesMinecraftLookAndAnimation(){
         for(float yaw:new float[]{0,90,180,-90,27.35f,-131.7f,179.9f})
             for(float pitch:new float[]{0,-90,90,-31.8f,52.4f}){
@@ -46,12 +81,6 @@ class RaceRulesTest {
         assertFalse(Double.isFinite(ring.cross(0,100,5,2,100,5)));
         assertFalse(Double.isFinite(ring.cross(0,100,2,0,100,4)));
         assertEquals(.5,new Course.Ring(0,0,0,45).cross(-5,0,5,5,0,-5),1e-8);
-        assertTrue(ring.near(97,100,5));
-        assertTrue(ring.near(97,101,5));
-        assertTrue(ring.near(241,100,5));
-        assertTrue(ring.near(145,292,5));
-        assertFalse(ring.near(241,101,5));
-        assertFalse(ring.near(241.001,100,5));
     }
 
     @Test void legacyFlightAndNewRingPersistSeparately(){

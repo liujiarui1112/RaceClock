@@ -5,6 +5,7 @@ import com.xauatcraft.minigame.GameChat;
 import org.bukkit.*;
 
 import org.bukkit.entity.*;
+import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.joml.Matrix4f;
 import java.util.*;
@@ -13,8 +14,19 @@ import java.util.function.Consumer;
 final class FlightGuide {
     private static final String ROOT="flight-guide.arrows";
     private final JavaPlugin plugin;
+    final FlightRecorder recorder;
+    private List<Course.Gate> allChecks;
+    private Course.FinishFrame finish;
+    // Races keep a snapshot of geometry. Resolve live links by ring, never by a
+    // potentially renumbered index from the current editor configuration.
+    private final Map<Course.Ring, Course.Gate> gatesByRing = new HashMap<>();
+    private final Map<Integer, Set<Integer>> checkpointsByArrow = new HashMap<>();
     private final Map<Integer,Arrow> arrows=new TreeMap<>();
-    private final Map<UUID,Long> previews=new HashMap<>();
+    // Explicit selections last until switched off. Only the legacy full preview times out.
+    private record Preview(long until, List<Integer> explicit, Map<Course.Ring, Boolean> rings, Set<Integer> visible) {
+        boolean selected() { return !explicit.isEmpty() || !rings.isEmpty(); }
+    }
+    private final Map<UUID, Preview> previews = new HashMap<>();
     private final Map<Visual,Group> groups=new HashMap<>();
     private long time;
     private record Arrow(int id,String world,double x,double y,double z,Heading heading){
@@ -48,6 +60,12 @@ final class FlightGuide {
 
     FlightGuide(JavaPlugin plugin){
         this.plugin=plugin;
+        recorder = new FlightRecorder(plugin);
+        try {
+            updateFinish(Course.FinishFrame.read(plugin.getConfig()));
+        } catch (IllegalArgumentException e) {
+            plugin.getLogger().warning(e.getMessage());
+        }
         var root=plugin.getConfig().getConfigurationSection(ROOT);
         if(root!=null)for(String key:root.getKeys(false)){
             var s=root.getConfigurationSection(key);
@@ -55,6 +73,138 @@ final class FlightGuide {
             int id=Integer.parseInt(key);
             arrows.put(id,new Arrow(id,s.getString("world",""),s.getDouble("x"),s.getDouble("y"),s.getDouble("z"),Heading.read(s)));
         }
+    }
+
+    void updateFinish(Course.FinishFrame frame) {
+        finish = frame;
+    }
+
+    // Update the live index on editor operations instead of reparsing YAML each tick.
+    void updateCheckpoints(List<Course.Gate> points) {
+        allChecks = List.copyOf(points);
+        gatesByRing.clear();
+        checkpointsByArrow.clear();
+        for (int i = 0; i < points.size(); i++) {
+            var point = points.get(i);
+            gatesByRing.put(point.ring(), point);
+            for (int arrow : point.arrows())
+                checkpointsByArrow.computeIfAbsent(arrow, key -> new LinkedHashSet<>()).add(i + 1);
+        }
+        prunePreviews();
+    }
+
+    private List<Course.Gate> allCheckpoints() {
+        if (allChecks == null) {
+            try {
+                updateCheckpoints(Course.readChecks(plugin.getConfig(), RaceMode.ELYTRA));
+            } catch (IllegalArgumentException error) {
+                plugin.getLogger().warning("无法读取飞行检查点，仍显示路线箭头。" + error.getMessage());
+                allChecks = List.of();
+            }
+        }
+        return allChecks;
+    }
+
+    List<String> suggestLinks(String[] args) {
+        return FlightLinks.suggest(args, arrows.keySet(), allCheckpoints().size());
+    }
+
+    void links(CommandSender sender, String[] args) {
+        if (args.length > 0 && (FlightLinks.previewKind(args[0]) ||
+                args[0].equalsIgnoreCase("all") || args[0].equalsIgnoreCase("off"))) {
+            if (!(sender instanceof Player player)) throw new IllegalArgumentException("请在游戏中预览。");
+            preview(player, args);
+            return;
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase("list")) {
+            var points = allCheckpoints();
+            if (args.length > 1) {
+                var query = args.clone();
+                query[0] = "checkpoint";
+                for (int number : FlightLinks.Selection.parse(query, arrows.keySet(), points.size()).checkpoints())
+                    describeCheckpoint(sender, number);
+                return;
+            }
+            var unused = new TreeSet<>(arrows.keySet());
+            GameChat.send(sender, "飞行大赛共 " + points.size() + " 个检查点，" + arrows.size() + " 组箭头。");
+            for (int i = 0; i < points.size(); i++) {
+                describeCheckpoint(sender, i + 1);
+                unused.removeAll(points.get(i).arrows());
+            }
+            if (!unused.isEmpty()) GameChat.send(sender, "未绑定的箭头 " + unused + " 不向参赛者显示。");
+            return;
+        }
+        var change = FlightLinks.parse(args);
+        applyLinks(change);
+        plugin.saveConfig();
+        String message = change.checkpoint() == 0 ? " 已解除全部绑定。"
+                : change.disconnect() ? " 已解除与检查点 " + change.checkpoint() + " 的绑定。"
+                : " 已绑定检查点 " + change.checkpoint() + "，保留其他绑定。";
+        GameChat.send(sender, "箭头 " + change.ids() + message);
+    }
+
+    private void applyLinks(FlightLinks change) {
+        var config = plugin.getConfig();
+        var points = Course.readChecks(config, RaceMode.ELYTRA);
+        var updated = change.apply(points, id -> {
+            var arrow = arrows.get(id);
+            return arrow == null ? null : arrow.world;
+        });
+        String base = RaceMode.ELYTRA.path() + ".checkpoints.";
+        for (int i = 0; i < points.size(); i++) {
+            var ids = updated.get(i).arrows();
+            if (!ids.equals(points.get(i).arrows()))
+                config.set(base + (i + 1) + ".arrows", ids.isEmpty() ? null : ids);
+        }
+        updateCheckpoints(updated);
+    }
+
+    private void describeCheckpoint(CommandSender sender, int number) {
+        GameChat.send(sender, "检查点 " + number + " " + FlightLinks.describe(allCheckpoints().get(number - 1)));
+    }
+
+    // Resolve the union only on edits or selection, not every tick. A shared arrow is rendered once.
+    private Preview selectionView(List<Integer> explicit, Map<Course.Ring, Boolean> rings) {
+        var selected = explicit.stream().filter(arrows::containsKey).toList();
+        var visible = new LinkedHashSet<>(selected);
+        var retained = new LinkedHashMap<Course.Ring, Boolean>();
+        rings.forEach((ring, linked) -> {
+            var point = gatesByRing.get(ring);
+            if (point == null) return;
+            retained.put(ring, linked);
+            if (linked) visible.addAll(point.arrows());
+        });
+        return new Preview(Long.MAX_VALUE, selected, Map.copyOf(retained), Set.copyOf(visible));
+    }
+
+    private void prunePreviews() {
+        // Retain physical rings across checkpoint renumbering.
+        previews.replaceAll((id, view) -> view.selected() ? selectionView(view.explicit(), view.rings()) : view);
+        previews.values().removeIf(view -> view.until() == Long.MAX_VALUE && !view.selected());
+    }
+
+    void preview(Player p, String... args) {
+        if (args.length == 1 && args[0].equalsIgnoreCase("off")) {
+            previews.remove(p.getUniqueId());
+            GameChat.send(p, "已关闭本人预览。");
+            return;
+        }
+        if (args.length == 1 && args[0].equalsIgnoreCase("all")) {
+            previews.put(p.getUniqueId(), new Preview(time + 600, List.of(), Map.of(), Set.of()));
+            GameChat.send(p, "30 秒内仅向你预览附近的箭头、检查点和终点框。");
+            return;
+        }
+        var points = allCheckpoints();
+        var selection = FlightLinks.Selection.parse(args, arrows.keySet(), points.size());
+        var rings = new LinkedHashMap<Course.Ring, Boolean>();
+        for (int number : selection.checkpoints()) {
+            rings.put(points.get(number - 1).ring(), selection.withArrows().contains(number));
+            describeCheckpoint(p, number);
+        }
+        previews.put(p.getUniqueId(), selectionView(selection.arrows(), rings));
+        String labels = (selection.arrows().isEmpty() ? "" : "箭头 " + FlightLinks.numbers(selection.arrows()) + " ")
+                + (rings.isEmpty() ? "" : "圆环 " + FlightLinks.numbers(selection.checkpoints()));
+        GameChat.send(p, "本人预览 " + labels.strip() + "。仅显示已加载区域，输入 /elytra off 关闭。");
     }
 
     void command(Player p,String[] args){
@@ -65,15 +215,20 @@ final class FlightGuide {
                 throw new IllegalArgumentException("请用 list 查看有效的箭头编号。");
         }else if(args.length!=4)op="";
         var cfg=plugin.getConfig();
+        allCheckpoints();
         switch(op){
             case "list" -> {
                 GameChat.send(p, "已设置 "+arrows.size()+" 组飞行箭头。");
-                arrows.values().forEach(a->GameChat.send(p, a.info()));
+                for (var a : arrows.values()) {
+                    var points = checkpointsByArrow.getOrDefault(a.id, Set.of());
+                    GameChat.send(p, a.info() + (points.isEmpty() ? "  未绑定" : "  检查点 " + points));
+                }
                 return;
             }
-            case "off" -> {previews.remove(p.getUniqueId());hide(p);GameChat.send(p, "已关闭本人预览。");return;}
+            case "off" -> { preview(p, "off"); return; }
             case "remove" -> {
-                arrows.remove(id);cfg.set(ROOT+"."+id,null);plugin.saveConfig();
+                applyLinks(new FlightLinks(Set.of(id), 0, true));
+                arrows.remove(id);prunePreviews();cfg.set(ROOT+"."+id,null);plugin.saveConfig();
                 GameChat.send(p, "已删除箭头 #"+id);return;
             }
             case "add","set" -> {
@@ -82,6 +237,8 @@ final class FlightGuide {
                     while(arrows.containsKey(id))id++;
                     cfg.set("flight-guide.last-id",id);
                 }
+                if (op.equals("set") && checkpointsByArrow.containsKey(id) && !arrows.get(id).world.equals(p.getWorld().getName()))
+                    throw new IllegalArgumentException("跨世界移动前请先执行 /elytra " + id + " disconnect。");
                 var l=p.getLocation();
                 var heading=new Heading(Location.normalizeYaw(l.getYaw()),l.getPitch());
                 var a=new Arrow(id,p.getWorld().getName(),l.getX(),l.getY(),l.getZ(),heading);
@@ -93,8 +250,8 @@ final class FlightGuide {
             case "preview" -> {}
             default -> throw new IllegalArgumentException("/raceclock admin elytra arrow add | set 编号 | list | remove 编号 | preview | off");
         }
-        previews.put(p.getUniqueId(),time+600);
-        GameChat.send(p, "30 秒内仅向你预览附近箭头及检查点。");
+        if (op.equals("preview") || !previews.containsKey(p.getUniqueId()) || !previews.get(p.getUniqueId()).selected())
+            preview(p, "all");
     }
 
     private static boolean loaded(World w,int x,int z){return w.isChunkLoaded(x>>4,z>>4);}
@@ -149,52 +306,103 @@ final class FlightGuide {
         }
     }
 
+    private void buildFinish(Group group, Course.FinishFrame frame, Location origin) {
+        float outer = (float) Course.FinishFrame.HALF, inner = (float) Course.FinishFrame.OPEN;
+        float edge = (float) Course.FinishFrame.BORDER;
+        var plane = offset(origin, frame.x(), frame.y(), frame.z())
+                .rotateY((float) -Math.toRadians(frame.yaw()));
+        // Four non-overlapping bars. The horizontal pair includes the corners.
+        for (int i = 0; i < 4; i++) {
+            boolean horizontal = i < 2;
+            float side = (i % 2 == 0) ? -outer : inner;
+            var transform = new Matrix4f(plane)
+                    .translate(horizontal ? -outer : side, horizontal ? side : -inner, -.5f)
+                    .scale(horizontal ? 2 * outer : edge, horizontal ? edge : 2 * inner, 1);
+            part(group, origin, d -> {
+                d.setBlock(Material.YELLOW_STAINED_GLASS.createBlockData());
+                d.setGlowColorOverride(Color.fromRGB(255, 196, 12));
+                d.setBrightness(new Display.Brightness(15, 15));
+                d.setTransformationMatrix(transform);
+            });
+        }
+    }
+
+    private void showFinish(Map<Visual, Set<Player>> wanted, Player p, Location view, Course.FinishFrame frame) {
+        if (frame != null && p.getWorld().getName().equals(frame.world()))
+            want(wanted, p, view, frame, frame.x(), frame.y(), frame.z());
+    }
+
     // Share a nearby tracking anchor; the display transformation stays at the real target.
     private record Visual(Object target,Location anchor){}
     private boolean sent(Player p,int x,int z){
         return loaded(p.getWorld(),x,z)&&p.isChunkSent(Chunk.getChunkKey(x>>4,z>>4));
     }
-    private void want(Map<Visual,Set<Player>> wanted,Player p,Object target,double x,double y,double z){
-        if(!sent(p,(int)Math.floor(x),(int)Math.floor(z)))return;
-        var l=p.getLocation();
+    private boolean want(Map<Visual,Set<Player>> wanted,Player p,Location view,Object target,double x,double y,double z){
+        if(!sent(p,(int)Math.floor(x),(int)Math.floor(z)))return false;
         Location anchor=new Location(p.getWorld(),x,y,z);
-        if(anchor.distanceSquared(l)>48*48){
-            int ax=(l.getBlockX()>>5)*32+16,az=(l.getBlockZ()>>5)*32+16;
-            if(!sent(p,ax,az)){ax=l.getBlockX()|7;az=l.getBlockZ()|7;}
-            if(!sent(p,ax,az))return;
-            anchor=new Location(p.getWorld(),ax,(l.getBlockY()>>5)*32+16,az);
+        if(anchor.distanceSquared(view)>48*48){
+            int ax=(view.getBlockX()>>5)*32+16,az=(view.getBlockZ()>>5)*32+16;
+            if(!sent(p,ax,az)){ax=view.getBlockX()|7;az=view.getBlockZ()|7;}
+            if(!sent(p,ax,az))return false;
+            anchor=new Location(p.getWorld(),ax,(view.getBlockY()>>5)*32+16,az);
         }
         wanted.computeIfAbsent(new Visual(target,anchor),k->new HashSet<>()).add(p);
+        return true;
     }
-    private void gate(Map<Visual,Set<Player>> wanted,Player p,Course.Gate gate){
-        if(!p.getWorld().getName().equals(gate.low().world()))return;
+    private boolean gate(Map<Visual,Set<Player>> wanted,Player p,Location view,Course.Gate gate){
+        if(!p.getWorld().getName().equals(gate.low().world()))return false;
         var ring=gate.ring();
-        want(wanted,p,gate,ring.x(),ring.y(),ring.z());
+        return want(wanted,p,view,gate,ring.x(),ring.y(),ring.z());
     }
+
+    private void showArrow(Map<Visual, Set<Player>> wanted, Player p, Location view, Arrow arrow) {
+        if (arrow != null && arrow.world.equals(p.getWorld().getName()))
+            want(wanted, p, view, arrow, arrow.x, arrow.y, arrow.z);
+    }
+
     void tick(long tick,Map<UUID,Races.Session> sessions){
         time=tick;
         if(tick%8==0)groups.forEach((key,g)->{if(key.target instanceof Arrow)light(g);});
 
-        previews.entrySet().removeIf(e->e.getValue()<=time||Bukkit.getPlayer(e.getKey())==null);
+        previews.entrySet().removeIf(e->e.getValue().until()<=time||Bukkit.getPlayer(e.getKey())==null);
         var ids=new HashSet<>(previews.keySet());
-        sessions.forEach((id,r)->{if(r.mode==RaceMode.ELYTRA&&r.racing()&&r.phase!=Races.Phase.FINISHING)ids.add(id);});
+        UUID camera = recorder.id();
+        if (camera != null && Bukkit.getPlayer(camera) != null) ids.add(camera);
+        sessions.forEach((id, r) -> {
+            if (r.mode == RaceMode.ELYTRA && (r.phase == Races.Phase.WATCHING
+                    || (r.racing() && r.phase != Races.Phase.FINISHING))) ids.add(id);
+        });
         if(ids.isEmpty()&&groups.isEmpty())return;
+        if (!ids.isEmpty()) allCheckpoints();
         var wanted=new HashMap<Visual,Set<Player>>();
         for(var id:ids){
             var p=Bukkit.getPlayer(id);if(p==null)continue;
             var r=sessions.get(id);
-            Course.Ring current=null;
-            if(r!=null&&r.mode==RaceMode.ELYTRA&&r.course!=null){
-                if(!r.racing()||r.phase==Races.Phase.FINISHING||r.next>=r.course.checks().size())continue;
-                var active=r.course.checks().get(r.next);
-                gate(wanted,p,active);
-                current=active.ring();
-            }else if(previews.containsKey(id)){
-                try{for(var g:Course.readChecks(plugin.getConfig(),RaceMode.ELYTRA))gate(wanted,p,g);}
-                catch(IllegalArgumentException ignored){}
-            }else continue;
-            for(var a:arrows.values())if(a.world.equals(p.getWorld().getName())&&
-                (current==null||current.near(a.x,a.y,a.z)))want(wanted,p,a,a.x,a.y,a.z);
+            boolean spectating = r != null && r.mode == RaceMode.ELYTRA && r.phase == Races.Phase.WATCHING;
+            // Follow the observer's own tracking position and sent chunks, even while attached.
+            Location view = p.getLocation();
+            boolean inFlight = r != null && r.mode == RaceMode.ELYTRA && r.course != null;
+            var preview = previews.get(id);
+            if (!inFlight && preview != null && preview.selected()) {
+                for (var ring : preview.rings().keySet()) gate(wanted, p, view, gatesByRing.get(ring));
+                for (int arrow : preview.visible()) showArrow(wanted, p, view, arrows.get(arrow));
+            } else if (spectating || id.equals(camera) || (!inFlight && preview != null)) {
+                for (var g : allCheckpoints()) gate(wanted, p, view, g);
+                for (var a : arrows.values()) showArrow(wanted, p, view, a);
+                showFinish(wanted, p, view, finish);
+            } else if (inFlight && r.racing() && r.phase != Races.Phase.FINISHING) {
+                if (r.next >= r.course.checks().size()) {
+                    if (r.phase != Races.Phase.FROZEN) showFinish(wanted, p, view, r.course.finish().frame());
+                    continue;
+                }
+                var active = r.course.checks().get(r.next);
+                var ring = active.ring();
+                if (!gate(wanted, p, view, active)) continue;
+                var current = gatesByRing.get(ring);
+                if (current == null) continue;
+                for (int number : current.arrows())
+                    showArrow(wanted, p, view, arrows.get(number));
+            }
         }
         groups.entrySet().removeIf(e->{
             var g=e.getValue();
@@ -205,12 +413,12 @@ final class FlightGuide {
         });
         for(var entry:wanted.entrySet()){
             var key=entry.getKey();var people=entry.getValue();
-            World w=people.iterator().next().getWorld();
             Group g=groups.get(key);
             if(g==null){
                 g=new Group();
                 try{
                     if(key.target instanceof Arrow a)buildArrow(g,a,key.anchor);
+                    else if (key.target instanceof Course.FinishFrame frame) buildFinish(g, frame, key.anchor);
                     else buildRing(g,((Course.Gate)key.target).ring(),key.anchor);
                 }catch(RuntimeException error){
                     g.remove();g=new Group();plugin.getLogger().warning("指引生成失败 "+error.getMessage());
@@ -228,7 +436,14 @@ final class FlightGuide {
             for(var p:people)if(g.viewers.add(p.getUniqueId()))for(var d:g.parts)p.showEntity(plugin,d);
         }
     }
+    void disconnected(Player player) {
+        UUID id = player.getUniqueId();
+        previews.remove(id);
+        for (Group g : groups.values()) g.viewers.remove(id);
+    }
+
     void hide(Player p){
+        if (p.getUniqueId().equals(recorder.id())) return;
         for(var g:groups.values())if(g.viewers.remove(p.getUniqueId()))for(var d:g.parts)p.hideEntity(plugin,d);
     }
     void close(){groups.values().forEach(Group::remove);groups.clear();previews.clear();}

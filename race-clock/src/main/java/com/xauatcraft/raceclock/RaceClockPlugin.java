@@ -107,6 +107,9 @@ public final class RaceClockPlugin extends JavaPlugin {
         var command = Objects.requireNonNull(getCommand("raceclock"));
         command.setExecutor(commands);
         command.setTabCompleter(commands);
+        var elytra = Objects.requireNonNull(getCommand("elytra"));
+        elytra.setExecutor(commands);
+        elytra.setTabCompleter(commands);
         Bukkit.getPluginManager().registerEvents(commands, this);
         Bukkit.getPluginManager().registerEvents(new RaceEvents(this, races), this);
         Bukkit.getScheduler().runTask(this, () -> {

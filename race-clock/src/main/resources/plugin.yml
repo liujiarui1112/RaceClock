@@ -1,10 +1,14 @@
 name: RaceClock
-version: '2.0.0'
+version: '2.0.2'
 main: com.xauatcraft.raceclock.RaceClockPlugin
 api-version: '26.2'
 softdepend: [Citizens]
 description: 飞行大赛、冰船狂飙、跑酷王国和心跳水立方的竞速计时与排行榜
 commands:
+  elytra:
+    description: 管理飞行大赛的箭头与检查点绑定及个人预览
+    usage: /elytra <箭头编号...> connect <检查点编号>
+    permission: raceclock.admin
   minigamestart:
     description: 正式开始并收回全服调试权限
     usage: /minigamestart

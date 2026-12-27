@@ -5,6 +5,7 @@ import com.xauatcraft.minigame.ReturnPoint;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Tag;
@@ -53,7 +54,12 @@ final class RaceCommands implements TabExecutor, Listener {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         try {
-            run(sender, args);
+            if (command.getName().equalsIgnoreCase("elytra")) {
+                require(sender.hasPermission("raceclock.admin"), "需要 raceclock.admin 权限。");
+                races.guide.links(sender, args);
+            } else {
+                run(sender, args);
+            }
         } catch (IllegalArgumentException | IllegalStateException error) {
             GameChat.send(sender, Component.text(error.getMessage()));
         }
@@ -62,14 +68,19 @@ final class RaceCommands implements TabExecutor, Listener {
 
     private void run(CommandSender sender, String[] args) {
         if (args.length == 0) {
-            GameChat.send(sender, Component.text("/raceclock join <elytra|iceboat|parkour|watercube> 加入，leave 退出，return <玩法> 返回该入口，lobby 返回大厅，hud <auto|text|neon> 切换显示。"));
+            GameChat.send(sender, Component.text("/raceclock join <elytra|iceboat|parkour|watercube> 加入，leave 原地退出，return <玩法> 退出或赛后返回入口，lobby 返回大厅，hud <auto|text|neon> 切换显示。"));
             if (sender.hasPermission("raceclock.admin")) {
                 GameChat.send(sender, "/raceclock admin lobby set|show|remove 设置、查看或移除竞速计时共用的大厅。");
-                GameChat.send(sender, Component.text("/raceclock admin <玩法> returnpoint set|show|remove 设置、查看或移除返回点。"));
+                GameChat.send(sender, Component.text("/raceclock admin <elytra|iceboat|parkour|watercube> returnpoint set|show|remove 管理入口返回点。心跳水立方正常通关仍回大厅。"));
                 GameChat.send(sender, Component.text("/raceclock admin delete <玩家名或UUID> <玩法或all> 预览待删除成绩。"));
                 GameChat.send(sender, Component.text("/raceclock admin <玩法> wand、pos1、pos2、start、finish、checkpoint、npc、check。"));
                 GameChat.send(sender, Component.text("/raceclock admin watercube npc set|remove、jump 编号 set|remove、next 编号 set|remove、list、check。"));
+                GameChat.send(sender, "/raceclock admin <elytra|iceboat> portal set|show|remove 管理传送 NPC，npc 管理同名的报名 NPC。");
+                GameChat.send(sender, "/raceclock admin elytra recorder set <玩家名或UUID>、show 或 remove 管理录制账号。");
                 GameChat.send(sender, Component.text("/raceclock admin elytra arrow add|set|list|remove|preview|off 设置飞行指引。"));
+                GameChat.send(sender, "/raceclock admin elytra finish center 在所选中心或脚下设置发光终点框。");
+                GameChat.send(sender, "/elytra 1 2 connect 3 追加绑定。/elytra 2 disconnect 3 只解绑第 3 环。用 /elytra list 查看绑定。");
+                GameChat.send(sender, "/elytra checkpoint 3 4 预览圆环及绑定箭头。/elytra ring 3 4 只看圆环，/elytra arrow 1 2 只看箭头。/elytra off 关闭。");
                 GameChat.send(sender, Component.text("/raceclock admin iceboat facing [show|reset|角度] 设置冰船起点朝向。"));
             }
             return;
@@ -163,12 +174,24 @@ final class RaceCommands implements TabExecutor, Listener {
             ReturnPoint.command(plugin, sender, mode.id, mode.label, args.length == 4 ? args[3] : "");
             return;
         }
+        if (action.equals("portal")) require(mode.supportsPortal(), "只有飞行大赛和冰船狂飙支持传送入口。");
         if (mode == RaceMode.WATER) {
             require(entrances != null, "心跳水立方需要 Citizens。");
             if (!action.equals("npc")) { entrances.waterCommand(sender, args); return; }
             races.requireWaterIdle();
         }
+        if (mode == RaceMode.ELYTRA && FlightLinks.previewKind(action) && args.length >= 4
+                && args[3].equalsIgnoreCase("preview") && (args.length > 4 || action.equals("checkpoint"))) {
+            var selection = java.util.Arrays.copyOfRange(args, 3, args.length);
+            selection[0] = action;
+            races.guide.preview(player(sender), selection);
+            return;
+        }
         switch (action) {
+            case "recorder" -> {
+                require(mode == RaceMode.ELYTRA, "只有飞行大赛支持录制账号。");
+                races.guide.recorder.command(sender, args);
+            }
             case "arrow" -> {
                 require(mode == RaceMode.ELYTRA, "只有飞行大赛支持路线箭头。");
                 races.guide.command(player(sender), args);
@@ -180,26 +203,19 @@ final class RaceCommands implements TabExecutor, Listener {
                 mark(player, mode, action.equals("pos1"), Course.Point.at(player.getLocation()));
             }
             case "start", "finish" -> {
-                Course.Gate gate = selection(player(sender), mode);
+                boolean settingFrame = mode == RaceMode.ELYTRA && action.equals("finish");
+                var gate = settingFrame ? flightFinish(player(sender), args) : selection(player(sender), mode);
                 gate.write(plugin.getConfig(), mode.path() + "." + action);
+                if (settingFrame) races.guide.updateFinish(gate.frame());
                 save();
                 clearPlate(sender, mode);
                 GameChat.send(sender, Component.text("已保存" + mode.label + (action.equals("start") ? "起点。" : "终点。") + gate.describe()));
             }
             case "checkpoint" -> checkpoints(sender, mode, args);
             case "facing" -> facing(sender, mode, args);
-            case "npc" -> {
-                require(args.length == 4, "在所需位置执行 npc set，执行 npc remove 移除入口。");
+            case "npc", "portal" -> {
                 require(entrances != null, "Citizens 尚未启用。");
-                if (args[3].equalsIgnoreCase("set")) {
-                    entrances.place(player(sender), mode);
-                    GameChat.send(sender, Component.text("已设置" + mode.label + "入口 NPC。"));
-                } else if (args[3].equalsIgnoreCase("remove")) {
-                    entrances.remove(mode);
-                    GameChat.send(sender, Component.text("已移除" + mode.label + "入口 NPC。"));
-                } else {
-                    throw new IllegalArgumentException("NPC 操作使用 set 或 remove。");
-                }
+                entrances.configureNpc(sender, mode, action.equals("portal"), args.length == 4 ? args[3] : "");
             }
             case "check" -> check(sender, mode);
             default -> throw new IllegalArgumentException("管理操作使用 wand、pos1、pos2、start、finish、checkpoint、npc、check 或 iceboat facing。");
@@ -342,15 +358,34 @@ final class RaceCommands implements TabExecutor, Listener {
         return Course.Gate.bounds(selection.first, selection.second);
     }
 
+    private Location flightCenter(Player player) {
+        var location = player.getLocation();
+        var selection = selections.get(new Selector(player.getUniqueId(), RaceMode.ELYTRA));
+        if (selection != null && selection.first != null) {
+            var p = selection.first;
+            require(p.world().equals(player.getWorld().getName()), "请在选点所在世界设置中心。");
+            location.set(p.x() + .5, p.y() + .5, p.z() + .5);
+        }
+        return location;
+    }
+
+    private Course.Gate flightFinish(Player player, String[] args) {
+        require(args.length == 3 || (args.length == 4 && args[3].equalsIgnoreCase("center")),
+                "用法 /raceclock admin elytra finish center");
+        var pick = selections.get(new Selector(player.getUniqueId(), RaceMode.ELYTRA));
+        // Keep the old two-corner workflow when both corners were selected.
+        if (args.length == 3 && pick != null && pick.first != null && pick.second != null)
+            return selection(player, RaceMode.ELYTRA);
+        Location center = flightCenter(player);
+        return new Course.FinishFrame(player.getWorld().getName(), center.getX(), center.getY(),
+                center.getZ(), Location.normalizeYaw(center.getYaw())).gate();
+    }
+
     private Course.Gate checkpoint(Player player,RaceMode mode){
-        if(mode!=RaceMode.ELYTRA)return selection(player,mode);
-        var l=player.getLocation();
-        var pick=selections.get(new Selector(player.getUniqueId(),mode));
-        var point=pick==null?null:pick.first;
-        if(point!=null)require(point.world().equals(player.getWorld().getName()),"请在选点所在世界设置圆环。");
-        var ring=point==null?new Course.Ring(l.getX(),l.getY(),l.getZ(),l.getYaw())
-            :new Course.Ring(point.x()+.5,point.y()+.5,point.z()+.5,l.getYaw());
-        return Course.Gate.circular(player.getWorld().getName(),ring);
+        if (mode != RaceMode.ELYTRA) return selection(player,mode);
+        var l = flightCenter(player);
+        return Course.Gate.circular(player.getWorld().getName(),
+                new Course.Ring(l.getX(), l.getY(), l.getZ(), l.getYaw()));
     }
 
     private void clearPlate(CommandSender sender, RaceMode mode) {
@@ -373,7 +408,14 @@ final class RaceCommands implements TabExecutor, Listener {
             case "add" -> points.add(checkpoint(player(sender), mode));
             case "set" -> {
                 require(args.length == 5, "用法 checkpoint set <编号>。");
-                points.set(index(args[4], points.size()), checkpoint(player(sender), mode));
+                int pos = index(args[4], points.size());
+                var replacement = checkpoint(player(sender), mode);
+                var original = points.get(pos);
+                if (!original.arrows().isEmpty()) {
+                    require(original.low().world().equals(replacement.low().world()), "移动到其他世界前请先解除该检查点的箭头绑定。");
+                    replacement = replacement.withArrows(original.arrows());
+                }
+                points.set(pos, replacement);
             }
             case "move" -> {
                 require(args.length == 6, "用法 checkpoint move <原编号> <新编号>。");
@@ -393,6 +435,7 @@ final class RaceCommands implements TabExecutor, Listener {
             points.get(i).write(plugin.getConfig(), path + "." + (i + 1));
         }
         save();
+        if (mode == RaceMode.ELYTRA) races.guide.updateCheckpoints(points);
         if (args[3].equalsIgnoreCase("add") || args[3].equalsIgnoreCase("set")) {
             clearPlate(sender, mode);
         }
@@ -402,7 +445,9 @@ final class RaceCommands implements TabExecutor, Listener {
     private static void showCheckpoints(CommandSender sender, List<Course.Gate> points) {
         GameChat.send(sender, Component.text("共 " + points.size() + " 个检查点。"));
         for (int i = 0; i < points.size(); i++) {
-            GameChat.send(sender, Component.text("检查点 " + (i + 1) + "  " + points.get(i).describe()));
+            var point = points.get(i);
+            String links = point.ring() == null ? "" : "  " + FlightLinks.describe(point);
+            GameChat.send(sender, Component.text("检查点 " + (i + 1) + "  " + point.describe() + links));
         }
     }
 
@@ -419,6 +464,12 @@ final class RaceCommands implements TabExecutor, Listener {
         }
         showCheckpoints(sender, course.checks());
         GameChat.send(sender, Component.text("终点 " + course.finish().describe() + "。"));
+        if (mode == RaceMode.ELYTRA) {
+            if (course.finish().frame() == null)
+                GameChat.send(sender, "当前使用旧版区域终点。执行 /raceclock admin elytra finish center 可启用 5×5 发光终点框。");
+            if (course.checks().stream().anyMatch(g -> g.arrows().isEmpty()))
+                GameChat.send(sender, "未绑定箭头的检查点只显示圆环。用 /elytra list 查看绑定。");
+        }
         if (entrances == null || !entrances.exists(mode)) {
             GameChat.send(sender, Component.text("入口 NPC 尚未设置，可用 npc set 建立入口。"));
         }
@@ -457,6 +508,9 @@ final class RaceCommands implements TabExecutor, Listener {
         if (args.length == 0) {
             return List.of();
         }
+        if (command.getName().equalsIgnoreCase("elytra")) {
+            return sender.hasPermission("raceclock.admin") ? races.guide.suggestLinks(args) : List.of();
+        }
         var values = new ArrayList<String>();
         if (args.length == 1) {
             values.addAll(List.of("join", "leave", "return", "lobby", "solo", "multi", "hud", "retry"));
@@ -477,26 +531,41 @@ final class RaceCommands implements TabExecutor, Listener {
                 if (args.length == 4) {values.addAll(MODES);values.add("all");}
                 if (args.length == 5) values.add("confirm");
             } else if (args[1].equalsIgnoreCase("watercube") && args.length==3) {
-                values.addAll(List.of("returnpoint","npc","jump","next","check","list"));
+                values.addAll(List.of("npc","returnpoint","jump","next","check","list"));
             } else if (args[1].equalsIgnoreCase("watercube") && args.length==5) {
                 values.addAll(List.of("set","remove"));
             } else if (args.length == 3) {
                 values.addAll(List.of("wand", "pos1", "pos2", "start", "finish", "checkpoint", "npc", "returnpoint", "check"));
+                if (args[1].equalsIgnoreCase("elytra") || args[1].equalsIgnoreCase("iceboat")) values.add("portal");
                 if (args[1].equalsIgnoreCase("iceboat")) { values.add("facing"); }
-                if (args[1].equalsIgnoreCase("elytra")) values.add("arrow");
+                if (args[1].equalsIgnoreCase("elytra")) values.addAll(List.of("arrow", "recorder"));
+            } else if (args[1].equalsIgnoreCase("elytra") && args[2].equalsIgnoreCase("recorder")) {
+                if (args.length == 4) values.addAll(List.of("set", "show", "remove"));
+                if (args.length == 5 && args[3].equalsIgnoreCase("set")) {
+                    Bukkit.getOnlinePlayers().stream().filter(p -> !(sender instanceof Player s) || s.canSee(p))
+                            .map(Player::getName).forEach(values::add);
+                }
             } else if (args.length == 4 && args[2].equalsIgnoreCase("returnpoint")) {
                 values.addAll(List.of("set","show","remove"));
+            } else if (args.length == 4 && args[1].equalsIgnoreCase("elytra") && args[2].equalsIgnoreCase("finish")) {
+                values.add("center");
             } else if (args.length == 4 && args[2].equalsIgnoreCase("arrow")) {
                 values.addAll(List.of("add","set","list","remove","preview","off"));
             } else if (args.length == 4 && args[1].equalsIgnoreCase("iceboat") && args[2].equalsIgnoreCase("facing")) {
                 values.addAll(List.of("show", "reset", "0", "90", "180", "-90"));
-            } else if (args.length == 4 && args[2].equalsIgnoreCase("npc")) {
-                values.addAll(List.of("set", "remove"));
+            } else if (args.length == 4 && (args[2].equalsIgnoreCase("npc") || args[2].equalsIgnoreCase("portal"))) {
+                values.addAll(List.of("set", "show", "remove"));
             } else if (args.length == 4 && args[2].equalsIgnoreCase("checkpoint")) {
                 values.addAll(List.of("add", "set", "move", "remove", "list"));
+                if (args[1].equalsIgnoreCase("elytra")) values.add("preview");
+            } else if (args.length >= 5 && args[1].equalsIgnoreCase("elytra") && FlightLinks.previewKind(args[2])
+                    && args[3].equalsIgnoreCase("preview")) {
+                var selection = java.util.Arrays.copyOfRange(args, 3, args.length);
+                selection[0] = args[2];
+                return races.guide.suggestLinks(selection);
             }
         }
         String input = args[args.length - 1].toLowerCase(Locale.ROOT);
-        return values.stream().filter(value -> value.startsWith(input)).toList();
+        return values.stream().filter(value -> value.toLowerCase(Locale.ROOT).startsWith(input)).toList();
     }
 }

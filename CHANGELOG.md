@@ -1,5 +1,15 @@
 # 更新记录
 
+## [v2.0.2](https://github.com/liujiarui1112/RaceClock/releases/tag/v2.0.2)
+
+增加飞行箭头与检查点绑定、分项预览和观赛支持，完善水立方及离场恢复。
+
+## [v2.0.1](https://github.com/liujiarui1112/RaceClock/releases/tag/v2.0.1)
+
+包含四项竞速、内置排行榜与成绩删除确认。保留的 2.0.1 构建早于此处的 2.0.0 公共模块构建，两版分支分别保留。
+
+本版从早期计时器、排行榜源码和保留的插件 JAR 恢复，使用原构建的 Maven 配置与插件资源。JDK 25 重新编译的 47 个生产类及插件资源与原 JAR 逐字节一致。原始注释、排版与测试文件未能完整保留。
+
 ## [v2.0.0](https://github.com/liujiarui1112/RaceClock/releases/tag/v2.0.0)
 
 整合竞速排行榜与心跳水立方，使用公共模块管理入口、传送和复原。

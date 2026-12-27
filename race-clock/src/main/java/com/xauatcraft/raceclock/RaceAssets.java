@@ -2,7 +2,6 @@ package com.xauatcraft.raceclock;
 
 import com.xauatcraft.minigame.PlayerRecovery;
 
-import com.google.common.collect.ImmutableList;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.Fireworks;
 import net.kyori.adventure.text.Component;
@@ -12,6 +11,7 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Boat;
+import org.bukkit.entity.ChestBoat;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Interaction;
@@ -29,8 +29,9 @@ final class RaceAssets {
     record BoatKind(EntityType entity, Material item) {}
 
     static final List<BoatKind> BOATS = Arrays.stream(EntityType.values())
-            .filter(type -> type.isSpawnable() && type.name().endsWith("_BOAT") && !type.name().endsWith("_CHEST_BOAT"))
-            .filter(type -> type.getEntityClass() != null && Boat.class.isAssignableFrom(type.getEntityClass()))
+            .filter(EntityType::isSpawnable)
+            .filter(type -> type.getEntityClass() != null && Boat.class.isAssignableFrom(type.getEntityClass())
+                    && !ChestBoat.class.isAssignableFrom(type.getEntityClass()))
             .map(type -> new BoatKind(type, Material.getMaterial(type.name())))
             .filter(kind -> kind.item != null && kind.item.isItem()).toList();
 
@@ -69,11 +70,9 @@ final class RaceAssets {
                     line,wingText("<dark_green>飞行大赛专用"),line));
             });
             inventory.setChestplate(wings);
-            ItemStack rockets = item(Material.FIREWORK_ROCKET, 64, token);
+            ItemStack rockets = item(Material.FIREWORK_ROCKET, 50, token);
             rockets.setData(DataComponentTypes.FIREWORKS, Fireworks.fireworks(List.of(), 1));
-            ItemStack[] storage = inventory.getStorageContents();
-            Arrays.setAll(storage, slot -> rockets.clone());
-            inventory.setStorageContents(storage);
+            inventory.setItem(0, rockets);
         } else if (mode == RaceMode.PARKOUR || mode == RaceMode.WATER) {
             ItemStack guide = item(Material.ENCHANTED_BOOK, 1, token);
             guide.editMeta(meta -> meta.displayName(Component.text(mode == RaceMode.WATER ? "重试本关" : "返回上一存档点")));
@@ -86,19 +85,33 @@ final class RaceAssets {
                 .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC,false);
     }
 
-    void cherryTrail(Player player, UUID token) {
-        if (!player.isGliding() || player.isDead() ||
-                !usable(player.getInventory().getChestplate(), Material.ELYTRA, token)) return;
-        var pos=player.getLocation();
-        double yaw=Math.toRadians(pos.getYaw());
-        double x=Math.cos(yaw), z=Math.sin(yaw);
-        // Local wing offsets from the 2024 enhanced plume. No propulsion.
-        pos.subtract(pos.getDirection().multiply(.65)).add(0,.3,0);
-        for(int side=-2;side<=2;side++){
-            if(side==0)continue;
-            player.getWorld().spawnParticle(org.bukkit.Particle.CHERRY_LEAVES,
-                    pos.getX()+side*x,pos.getY(),pos.getZ()+side*z,5,.1,.1,.1,2.0);
+    private static final double TRAIL_SPACING = 0.4;
+    private static final int PETALS_PER_POINT = 8;
+
+    /** Return the unshifted position for the next race tick, or reset when not gliding. */
+    Location cherryTrail(Player player, UUID token, Location previous) {
+        if (!player.isGliding() || player.isDead()
+                || !usable(player.getInventory().getChestplate(), Material.ELYTRA, token)) return null;
+
+        Location current = player.getLocation();
+        double yaw = Math.toRadians(current.getYaw());
+        double rightX = Math.cos(yaw), rightZ = Math.sin(yaw);
+        // Movement events may run several times per tick. Sample once, independently of gate detection.
+        var motion = previous != null && previous.getWorld() == current.getWorld()
+                ? current.toVector().subtract(previous.toVector()) : new org.bukkit.util.Vector();
+        if (motion.lengthSquared() > 4.0) motion.normalize().multiply(2);
+        double sx = .065 + .34 * Math.abs(motion.getX());
+        double sy = .085 + .32 * Math.abs(motion.getY());
+        double sz = .065 + .34 * Math.abs(motion.getZ());
+        var origin = current.clone().subtract(current.getDirection().multiply(.65))
+                .add(0, .3, 0).subtract(motion.multiply(1.25));
+        for (int side = -2; side <= 2; side++) {
+            double offset = side * TRAIL_SPACING;
+            current.getWorld().spawnParticle(org.bukkit.Particle.CHERRY_LEAVES,
+                    origin.getX() + offset * rightX, origin.getY(), origin.getZ() + offset * rightZ,
+                    PETALS_PER_POINT, sx, sy, sz, 2.0);
         }
+        return current;
     }
 
     BoatKind chooseBoat() {
@@ -121,21 +134,16 @@ final class RaceAssets {
             entity.setPersistent(false);
             tag(entity, "boat_start_lock", player.getUniqueId(), token);
         });
+        // The rider sits on a non-steering passenger. The client never occupies a
+        // boat seat before the start, even if entity tracking packets arrive late.
         try {
-            if (!boat.addPassenger(lock) || !boat.getPassengers().equals(List.of(player, lock))) {
-                throw new IllegalStateException("Could not reserve the starter seat");
+            if (!boat.addPassenger(lock) || !lock.addPassenger(player)) {
+                throw new IllegalStateException("Could not attach the fixed starting seat");
             }
-            // Vanilla clients steer only from the first seat. Bukkit boards players first and has no reorder API.
-            var entityType = Class.forName("net.minecraft.world.entity.Entity");
-            var passengers = entityType.getDeclaredField("passengers");
-            passengers.setAccessible(true);
-            Object handle = boat.getClass().getMethod("getHandle").invoke(boat);
-            ImmutableList<?> seated = (ImmutableList<?>) passengers.get(handle);
-            passengers.set(handle, seated.reverse());
             return lock;
-        } catch (ReflectiveOperationException | RuntimeException error) {
+        } catch (RuntimeException error) {
             lock.remove();
-            throw new IllegalStateException("Could not lock race boat controls on this Paper build", error);
+            throw error;
         }
     }
 
@@ -161,7 +169,7 @@ final class RaceAssets {
         }
     }
 
-    private ItemStack item(Material material, int amount, UUID token) {
+    ItemStack item(Material material, int amount, UUID token) {
         var item = new ItemStack(material, amount);
         item.editMeta(meta -> meta.getPersistentDataContainer().set(runKey, PersistentDataType.STRING, token.toString()));
         return item;

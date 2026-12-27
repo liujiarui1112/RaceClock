@@ -5,9 +5,7 @@ import com.xauatcraft.minigame.GameChat;
 import com.xauatcraft.minigame.PlayerRecovery;
 
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
@@ -28,6 +26,7 @@ import org.bukkit.util.Vector;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,7 +39,7 @@ import java.util.function.Function;
 import java.util.logging.Level;
 
 final class Races {
-    enum Phase { QUEUED, AT_PLATE, FROZEN, LIVE, REWIND, FINISHING, RESULT }
+    enum Phase { QUEUED, AT_PLATE, FROZEN, LIVE, REWIND, WATCHING, FINISHING, RESULT }
 
     static final class Session {
         final UUID token = UUID.randomUUID();
@@ -54,8 +53,12 @@ final class Races {
         List<Entrances.Level> levels;
         long lastWaterClick = -1;
         boolean respawning;
+        boolean leaveOnRespawn;
         Location spawn;
         Location last;
+        Location lastTrail;
+        UUID flightRound;
+        FlightWatch watch;
         Location checkpoint;
         Location beforeKit;
         Course.Point lastPlate;
@@ -78,6 +81,11 @@ final class Races {
 
         boolean racing() {
             return phase == Phase.FROZEN || phase == Phase.LIVE || phase == Phase.REWIND || phase == Phase.FINISHING;
+        }
+
+        boolean flyingInRace() {
+            return mode == RaceMode.ELYTRA && flightRound != null
+                    && (phase == Phase.FROZEN || phase == Phase.LIVE || phase == Phase.REWIND);
         }
 
         boolean locked() {
@@ -105,6 +113,8 @@ final class Races {
     private final Map<UUID, Session> sessions = new HashMap<>();
     private final Map<RaceMode, Queue> queues = new EnumMap<>(RaceMode.class);
     private final Set<UUID> internal = new HashSet<>();
+    // Leaving while standing on the start plate must not count as stepping on it again.
+    private final Set<UUID> leftOnStart = new HashSet<>();
     private Course parkourCourse;
     private long tick;
 
@@ -159,6 +169,12 @@ final class Races {
     private void correctMode(Player player) {
         if (!player.isOp()) testing.remove(player.getUniqueId());
         Session current = session(player);
+        if (current != null && current.phase == Phase.WATCHING && !player.isDead()) {
+            if (player.getGameMode() != GameMode.ADVENTURE)
+                own(player, () -> player.setGameMode(GameMode.ADVENTURE));
+            current.watch.maintain(player);
+            return;
+        }
         if (current != null && current.racing() && !testing.contains(player.getUniqueId())
                 && !player.isDead() && player.getGameMode() != GameMode.SURVIVAL) {
             own(player, () -> player.setGameMode(GameMode.SURVIVAL));
@@ -179,7 +195,7 @@ final class Races {
 
     boolean protectedPlayer(Player player) {
         Session session = session(player);
-        return session == null ? recovery.pending(player) : session.racing()
+        return session == null ? recovery.pending(player) : session.racing() || session.phase == Phase.WATCHING
                 || session.phase == Phase.RESULT && recovery.pending(player);
     }
 
@@ -195,7 +211,7 @@ final class Races {
             return;
         }
         Session old = session(player);
-        if (old != null && old.mode == mode && old.phase != Phase.RESULT) {
+        if (old != null && old.mode == mode && old.phase != Phase.RESULT && old.phase != Phase.WATCHING) {
             if (old.phase == Phase.QUEUED) {
                 options(player, old);
             } else {
@@ -265,7 +281,7 @@ final class Races {
             run.clock.resume(start);
             if (!returnToCheckpoint(player, run)) return;
             run.hud.show(player, run.clock.millis(System.nanoTime()), neon(player, run));
-            player.sendMessage(PREFIX.append(Component.text("心跳水立方已开表。最后一关点击「结束游戏」，其余关卡点击「下一关」。右键书重试本关，计时继续。 ")).append(exit(run)));
+            player.sendMessage(PREFIX.append(Component.text("心跳水立方已开表。最后一关点击「结束游戏」，其余关卡点击「下一关」。右键书重试本关，计时继续。 ")).append(controls(run, false)));
             waterTitle(player, run);
         } catch (RuntimeException | IOException error) {
             plugin.getLogger().log(Level.WARNING, "Watercube start failed", error);
@@ -298,6 +314,10 @@ final class Races {
     void waterRevived(Player player) {
         Session run = session(player);
         run.respawning = false;
+        if (run.leaveOnRespawn) {
+            leave(player, run.token.toString());
+            return;
+        }
         run.lastWaterClick = tick;
         if (!CitizensEntrances.safeJump(run.checkpoint)) {
             message(player, "起跳点已不可用，比赛中止。");
@@ -336,7 +356,7 @@ final class Races {
         long click = System.nanoTime();
         Session run = session(p);
         if (run == null || run.mode != RaceMode.WATER || run.phase != Phase.LIVE) {
-            message(p, "请先通过心跳水立方的开始游戏 NPC 进入。");return;
+            message(p, "请先右键「" + RaceMode.WATER.entranceLabel() + "」进入。");return;
         }
         if (run.respawning || run.lastWaterClick == tick || p.isDead() || internal(p)) return;
         if (number != run.next + 1 || !npc.equals(run.levels.get(run.next).npc())) {
@@ -382,7 +402,8 @@ final class Races {
     private Session newSession(Player player, RaceMode mode, Phase phase) {
         boolean neon = !"text".equals(plugin.getConfig().getString("hud.players." + player.getUniqueId(),
                 plugin.getConfig().getString("hud.default", "auto")));
-        var run = new Session(mode, phase, entranceLocation.apply(mode), neon);
+        var run = new Session(mode, phase, mode == RaceMode.WATER ? null : entranceLocation.apply(mode), neon);
+        leftOnStart.remove(player.getUniqueId());
         sessions.put(player.getUniqueId(), run);
         return run;
     }
@@ -421,13 +442,32 @@ final class Races {
             message(player, "这条竞速操作已失效。");
             return;
         }
-        if (removeSession(player, run, true)) {
-            player.sendMessage(PREFIX.append(Component.text("已退出" + run.mode.label + "。 ")).append(home(run)));
+        if (run.respawning && player.isDead()) {
+            run.leaveOnRespawn = true;
+            return;
+        }
+        if (run.mode == RaceMode.ELYTRA && run.racing() && player.isGliding()) {
+            player.setGliding(false);
+            player.setVelocity(new Vector());
+        }
+        if (parkourCourse != null && parkourCourse.start().low().equals(Course.Point.at(player.getLocation()))) {
+            leftOnStart.add(player.getUniqueId());
+        }
+        if (removeSession(player, run, false)) {
+            player.sendMessage(PREFIX.append(Component.text("已原地退出" + run.mode.label + "。 "))
+                    .append(exitControls(run)));
         }
     }
 
-    private static Component home(Session run) {
+    static Component exitControls(Session run) {
         return GameChat.controls("/raceclock", true, run.mode.id, run.token);
+    }
+
+    static Component controls(Session run, boolean finished) {
+        if (finished && run.mode == RaceMode.WATER) {
+            return GameChat.link("返回大厅", "/raceclock lobby " + run.token);
+        }
+        return GameChat.controls("/raceclock", finished, run.mode.id, run.token);
     }
 
     void goLobby(Player player, String token) {
@@ -441,23 +481,37 @@ final class Races {
             return;
         }
         // Resolve the lobby before removing a run. A missing destination must not cost a race.
-        Location target = RaceClockPlugin.DESTINATIONS.lobby(plugin);
-        if (!removeSession(player, run, false)) return;
+        Location target;
+        try {
+            target = RaceClockPlugin.DESTINATIONS.lobby(plugin);
+        } catch (IllegalStateException missing) {
+            String hint = run != null && run.mode == RaceMode.WATER ? "可用 /raceclock leave 原地退出。" : "";
+            message(player, missing.getMessage() + hint);
+            return;
+        }
+        if (removeSession(player, run, false)) sendToLobby(player, target);
+    }
+
+    private void sendToLobby(Player player, Location target) {
         if (!arrive(player, target)) message(player, "未能传送到大厅，请检查传送权限。");
+    }
+
+    Location returnPoint(RaceMode mode) {
+        return entranceLocation.apply(mode);
     }
 
     void returnToEntrance(Player player, RaceMode mode) {
         if (!canJoin(player)) return;
         Session run = session(player);
-        if (run != null && run.phase != Phase.RESULT && run.phase != Phase.FINISHING) {
-            player.sendMessage(PREFIX.append(Component.text("请先退出当前比赛，再点击原入口。 ")).append(exit(run)));
+        if (run != null && run.phase != Phase.RESULT && run.phase != Phase.FINISHING && run.phase != Phase.WATCHING) {
+            player.sendMessage(PREFIX.append(Component.text("请使用当前比赛的按钮。 ")).append(controls(run, false)));
             return;
         }
         if (run != null && run.mode != mode) {
-            player.sendMessage(PREFIX.append(Component.text("请先返回本场入口。 ")).append(home(run)));
+            player.sendMessage(PREFIX.append(Component.text("请先结束本场结算。 ")).append(controls(run, true)));
             return;
         }
-        Location target = entranceLocation.apply(mode);
+        Location target = returnPoint(mode);
         if (target == null || !target.isWorldLoaded()) {
             message(player, mode.label + "入口不可用，请联系管理员。");
             return;
@@ -475,24 +529,32 @@ final class Races {
         removeSession(player, run, true);
     }
 
-    private boolean removeSession(Player player, Session run, boolean returnToNpc) {
+    private boolean removeSession(Player player, Session run, boolean sendHome) {
         if (run == null) {
             return restore(player);
         }
         dequeue(player, run);
         run.hud.hide(player);
-        boolean wasRacing = run.racing();
+        boolean wasRacing = run.racing() || run.phase == Phase.WATCHING;
         cleanup(player, run);
         sessions.remove(player.getUniqueId(), run);
         player.sendActionBar(Component.empty());
-        if (wasRacing) {
+        // The last pilot may have just received the out-of-fuel title this tick.
+        if (wasRacing && !(sendHome && run.phase == Phase.WATCHING)) {
             player.clearTitle();
         }
         if (!restore(player)) {
             return false;
         }
-        if (returnToNpc) {
-            Location target = entranceLocation.apply(run.mode);
+        if (sendHome && run.mode == RaceMode.WATER) {
+            // Leaving or finishing must release the session even if the lobby was removed.
+            try {
+                sendToLobby(player, RaceClockPlugin.DESTINATIONS.lobby(plugin));
+            } catch (IllegalStateException missing) {
+                message(player, missing.getMessage() + "本局已结束，可稍后再点「返回大厅」。");
+            }
+        } else if (sendHome) {
+            Location target = returnPoint(run.mode);
             if (target == null) {
                 target = run.entrance == null ? run.beforeKit : run.entrance;
             }
@@ -504,6 +566,10 @@ final class Races {
     }
 
     private void cleanup(Player player, Session run) {
+        if (run.watch != null) {
+            run.watch.close(player);
+            run.watch = null;
+        }
         if (run.mode == RaceMode.ELYTRA) guide.hide(player);
         own(player, () -> {
             removeBoat(run);
@@ -530,6 +596,7 @@ final class Races {
     }
 
     void disconnect(Player player) {
+        leftOnStart.remove(player.getUniqueId());
         testing.remove(player.getUniqueId());
         removeSession(player, session(player), false);
     }
@@ -579,9 +646,10 @@ final class Races {
 
     void tick() {
         tick++;
-        guide.tick(tick, sessions);
         long now = System.nanoTime();
-        for (var entry : List.copyOf(sessions.entrySet())) {
+        var current = List.copyOf(sessions.entrySet());
+        boolean hasObservers = false;
+        for (var entry : current) {
             Player player = Bukkit.getPlayer(entry.getKey());
             Session run = entry.getValue();
             if (player == null || session(player) != run) {
@@ -592,16 +660,10 @@ final class Races {
                 case AT_PLATE -> plate(player, player.getLocation());
                 case FROZEN -> {
                     if (tick >= run.deadline) {
-                        if (run.mode == RaceMode.BOAT && !holdBoat(player, run)) {
-                            continue;
-                        }
+                        if (run.mode == RaceMode.BOAT && !launchBoat(player, run)) continue;
                         run.last = position(player, run);
                         run.clock.resume(now);
                         run.phase = Phase.LIVE;
-                        if (run.boat != null) {
-                            releaseBoatSteering(run);
-                            run.boat.setGravity(true);
-                        }
                         player.clearTitle();
                         run.hud.show(player, 0, neon(player, run));
                     } else {
@@ -613,7 +675,13 @@ final class Races {
                 }
                 case LIVE -> {
                     if (run.respawning) continue;
-                    if (run.mode == RaceMode.ELYTRA) assets.cherryTrail(player,run.token);
+                    if (run.mode == RaceMode.WATER && player.getVehicle() instanceof Boat) {
+                        // Also cover forced mounts from other plugins. Never remove the scenery boat.
+                        own(player, player::leaveVehicle);
+                    }
+                    if (run.mode == RaceMode.ELYTRA) {
+                        run.lastTrail = assets.cherryTrail(player, run.token, run.lastTrail);
+                    }
                     if (run.boat != null && !run.boat.isValid()) {
                         run.boat = null;
                         assets.giveBoat(player, run.boatKind, run.token);
@@ -632,9 +700,14 @@ final class Races {
                         move(player, position(player, run), now);
                     }
                     if (run.phase == Phase.LIVE) {
-                        run.hud.show(player, run.clock.millis(now), neon(player, run));
+                        if (run.mode == RaceMode.ELYTRA && FlightWatch.outOfFuel(player, run)) {
+                            retire(player, run, now);
+                        } else {
+                            run.hud.show(player, run.clock.millis(now), neon(player, run));
+                        }
                     }
                 }
+                case WATCHING -> { } // Resolve after all pilots have moved or retired.
                 case REWIND -> {
                     if (returnToCheckpoint(player, run)) {
                         run.clock.resume(System.nanoTime());
@@ -655,7 +728,24 @@ final class Races {
                 }
                 case QUEUED -> { }
             }
+            if (run.phase == Phase.WATCHING) hasObservers = true;
         }
+        if (hasObservers) {
+            var active = activeFlights(sessions.values());
+            for (var entry : current) {
+                Session run = entry.getValue();
+                if (run.phase != Phase.WATCHING || sessions.get(entry.getKey()) != run) continue;
+                Player player = Bukkit.getPlayer(entry.getKey());
+                if (player == null || !player.isOnline()) continue;
+                if (active.contains(run.flightRound)) {
+                    run.watch.tick(player, tick);
+                } else {
+                    message(player, "本局飞行大赛已结束，正在返回入口。");
+                    removeSession(player, run, true);
+                }
+            }
+        }
+        guide.tick(tick, sessions);
         for (var entry : queues.entrySet()) {
             Queue queue = entry.getValue();
             if (queue.deadline >= 0 && tick >= queue.deadline && tick >= queue.retryAt) {
@@ -673,6 +763,53 @@ final class Races {
                 }
             }
         }
+    }
+
+    // FINISHING already crossed the line. Leaving or disconnecting removes the session,
+    // so a finished player leaving the results screen cannot hold up the rest of the round.
+    static Set<UUID> activeFlights(Collection<Session> runs) {
+        var active = new HashSet<UUID>();
+        for (Session run : runs) if (run.flyingInRace()) active.add(run.flightRound);
+        return active;
+    }
+
+    static Component observerMessage(Session run) {
+        return PREFIX.append(Component.text("已退赛。旁观时右键使用快捷栏，本局结束自动返回入口。 "))
+                .append(exitControls(run));
+    }
+
+    private void retire(Player player, Session run, long now) {
+        run.clock.pause(now);
+        run.hud.hide(player);
+        run.lastTrail = null;
+        run.phase = Phase.WATCHING;
+        run.watch = new FlightWatch(plugin, this, run.token);
+        try {
+            own(player, () -> run.watch.start(player));
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(Level.WARNING, "Cannot start flight viewing for " + player.getUniqueId(), e);
+            removeSession(player, run, false);
+            message(player, "旁观不可用，已退出本场飞行比赛。");
+            return;
+        }
+        player.showTitle(Title.title(Component.text("剩余燃料无法完赛", NamedTextColor.RED),
+                Component.text("已自动退赛", NamedTextColor.RED),
+                Title.Times.times(Duration.ZERO, Duration.ofSeconds(3), Duration.ofMillis(400))));
+        player.sendMessage(observerMessage(run));
+    }
+
+    boolean watching(Player p) {
+        Session run = session(p);
+        return run != null && run.phase == Phase.WATCHING;
+    }
+
+    void hideObserversFrom(Player joining) {
+        sessions.forEach((id, run) -> {
+            if (run.phase == Phase.WATCHING && !joining.getUniqueId().equals(id)) {
+                Player viewer = Bukkit.getPlayer(id);
+                if (viewer != null) joining.hidePlayer(plugin, viewer);
+            }
+        });
     }
 
     private List<Location> occupied(UUID except) {
@@ -717,11 +854,14 @@ final class Races {
 
     private void startGroup(Course course, List<Player> players, List<Location> spots) {
         long startAt = tick + RaceRules.FREEZE_TICKS;
+        // Concurrent launches can share a course, world and start tick, but never a round.
+        UUID flightRound = course.mode() == RaceMode.ELYTRA ? UUID.randomUUID() : null;
         try {
             for (int i = 0; i < players.size(); i++) {
                 Player player = players.get(i);
                 Session run = session(player);
                 prepare(player, run, course, spots.get(i));
+                run.flightRound = flightRound;
                 run.phase = Phase.FROZEN;
                 run.deadline = startAt;
                 if (!warp(player, run.spawn)) {
@@ -734,7 +874,7 @@ final class Races {
             }
             for (Player player : players) {
                 countdown(player, session(player));
-                player.sendMessage(PREFIX.append(Component.text("已到达起点 ")).append(exit(session(player))));
+                player.sendMessage(PREFIX.append(Component.text("已到达起点 ")).append(controls(session(player), false)));
             }
         } catch (IOException | RuntimeException error) {
             plugin.getLogger().log(Level.WARNING, "Could not start " + course.mode().id, error);
@@ -764,9 +904,14 @@ final class Races {
         }
     }
 
+    static Title countdownTitle(RaceMode mode, long seconds) {
+        Component reminder = mode == RaceMode.ELYTRA && seconds > 5
+                ? Component.text("请注意你的燃料！", NamedTextColor.RED) : Component.empty();
+        return Title.title(Component.text(seconds + " 秒后开始", NamedTextColor.YELLOW), reminder, COUNTDOWN);
+    }
+
     private void countdown(Player player, Session run) {
-        player.showTitle(Title.title(Component.text(RaceRules.seconds(run.deadline - tick) + " 秒后开始", NamedTextColor.YELLOW),
-                Component.empty(), COUNTDOWN));
+        player.showTitle(countdownTitle(run.mode, RaceRules.seconds(run.deadline - tick)));
     }
 
     private void hold(Player player, Session run) {
@@ -781,15 +926,42 @@ final class Races {
         }
     }
 
+    boolean frozenBoat(Boat boat) {
+        if (boat.isEmpty() || !assets.tagged(boat)) return false;
+        var passengers = boat.getPassengers();
+        return !passengers.isEmpty() && passengers.getFirst() instanceof Interaction seat && assets.tagged(seat);
+    }
+
+    private boolean launchBoat(Player player, Session run) {
+        if (!holdBoat(player, run)) return false;
+        try {
+            own(player, () -> {
+                player.leaveVehicle();
+                releaseBoatSteering(run);
+                if (!run.boat.addPassenger(player) || player.getVehicle() != run.boat) {
+                    throw new IllegalStateException("Could not take the driver's seat");
+                }
+                run.boat.setGravity(true);
+            });
+            return true;
+        } catch (RuntimeException error) {
+            plugin.getLogger().log(Level.WARNING, "Could not start the race boat", error);
+            removeSession(player, run, true);
+            message(player, "赛船未能正常出发，本场已退出。");
+            return false;
+        }
+    }
+
     boolean holdBoat(Player player, Session run) {
         try {
             Boat boat = run.boat;
             if (boat == null || !boat.isValid() || run.boatStartLock == null || !run.boatStartLock.isValid()
-                    || !boat.getPassengers().equals(List.of(run.boatStartLock, player))) {
+                    || run.boatStartLock.getVehicle() != boat || player.getVehicle() != run.boatStartLock) {
                 own(player, () -> removeBoat(run));
                 board(player, run, run.spawn, true);
                 boat = run.boat;
             }
+            if (boat.hasGravity()) boat.setGravity(false);
             Location current = boat.getLocation();
             if (current.getWorld() != run.spawn.getWorld() || current.distanceSquared(run.spawn) > 1e-6) {
                 Boat currentBoat = boat;
@@ -818,15 +990,11 @@ final class Races {
         own(player, () -> {
             run.boat = assets.spawnBoat(point, run.boatKind, player.getUniqueId(), run.token);
             run.boat.setGravity(!frozen);
-            if (!run.boat.addPassenger(player)) {
-                throw new IllegalStateException("Could not ride the race boat");
-            }
             if (frozen) {
                 run.boat.setRotation(point.getYaw(), 0);
                 run.boatStartLock = assets.lockBoatSteering(run.boat, player, run.token);
-                if (!run.boat.getPassengers().equals(List.of(run.boatStartLock, player))) {
-                    throw new IllegalStateException("Could not reserve the first seat of the race boat");
-                }
+            } else if (!run.boat.addPassenger(player)) {
+                throw new IllegalStateException("Could not ride the race boat");
             }
         });
     }
@@ -899,6 +1067,7 @@ final class Races {
                 board(player, run, target, false);
             }
             run.last = position(player, run);
+            run.lastTrail = null;
             return true;
         } catch (IllegalStateException error) {
             message(player, "未能恢复赛船，本场已退出。");
@@ -916,6 +1085,10 @@ final class Races {
             return;
         }
         Course course = run == null ? parkourCourse : run.course;
+        if (run == null && leftOnStart.contains(player.getUniqueId())) {
+            if (course != null && course.start().low().equals(Course.Point.at(feet))) return;
+            leftOnStart.remove(player.getUniqueId());
+        }
         if (course == null || feet.getWorld() != course.world() || feet.getY() - feet.getBlockY() > .22) {
             if (run != null) {
                 run.lastPlate = null;
@@ -960,7 +1133,7 @@ final class Races {
             run.hud.show(player, 0, neon(player, run));
             highlight(player, run);
             player.showTitle(Title.title(Component.text("欢迎来到跑酷王国", NamedTextColor.WHITE), Component.empty(), WELCOME));
-            player.sendMessage(PREFIX.append(Component.text("已开始计时 ")).append(exit(run)));
+            player.sendMessage(PREFIX.append(Component.text("已开始计时 ")).append(controls(run, false)));
         } catch (IOException | RuntimeException error) {
             plugin.getLogger().log(Level.WARNING, "Could not start parkour", error);
             removeSession(player, run, false);
@@ -1003,28 +1176,23 @@ final class Races {
             return;
         }
         if (run.mode == RaceMode.WATER) {
-            player.sendMessage(PREFIX.append(Component.text("心跳水立方已通关。 ")).append(home(run)));
+            player.sendMessage(PREFIX.append(Component.text("心跳水立方已通关。 ")).append(controls(run, true)));
             removeSession(player, run, true);
             return;
         }
         run.phase = Phase.RESULT;
         run.deadline = tick + run.mode.returnSeconds * RaceRules.TICKS;
-        player.sendMessage(PREFIX.append(Component.text(run.mode.label + " ")).append(home(run)));
+        player.sendMessage(PREFIX.append(Component.text(run.mode.label + " ")).append(controls(run, true)));
         player.sendActionBar(Component.text(run.mode.returnSeconds + " 秒后返回入口", NamedTextColor.YELLOW));
     }
 
     private void options(Player player, Session run) {
         player.sendMessage(PREFIX.append(Component.text(run.mode.label + " ")).append(button("单人模式", "solo", run))
-                .append(Component.space()).append(button("多人模式", "multi", run)).append(Component.space()).append(exit(run)));
-    }
-
-    private static Component exit(Session run) {
-        return GameChat.controls("/raceclock", false, run.mode.id, run.token);
+                .append(Component.space()).append(button("多人模式", "multi", run)).append(Component.space()).append(controls(run, false)));
     }
 
     private static Component button(String label, String action, Session run) {
-        return Component.text("[" + label + "]", NamedTextColor.GREEN, TextDecoration.UNDERLINED)
-                .clickEvent(ClickEvent.runCommand("/raceclock " + action + " " + run.token));
+        return GameChat.link(label, "/raceclock " + action + " " + run.token);
     }
 
     static void message(Player player, String text) {
@@ -1037,7 +1205,8 @@ final class Races {
 
     void updateHud(Player player) {
         Session run = session(player);
-        if (run != null && run.phase != Phase.QUEUED && run.phase != Phase.AT_PLATE && run.phase != Phase.FROZEN) {
+        if (run != null && (run.phase == Phase.LIVE || run.phase == Phase.REWIND
+                || run.phase == Phase.FINISHING || run.phase == Phase.RESULT)) {
             long time = run.phase == Phase.RESULT || run.phase == Phase.FINISHING ? run.elapsed : run.clock.millis(System.nanoTime());
             run.hud.show(player, time, neon(player, run));
         }

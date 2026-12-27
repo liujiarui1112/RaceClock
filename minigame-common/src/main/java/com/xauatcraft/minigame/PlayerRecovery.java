@@ -109,6 +109,13 @@ public final class PlayerRecovery {
         data.set("air", player.getRemainingAir());
         data.set(layout.flight, player.getAllowFlight());
         data.set("flying", player.isFlying());
+        if (layout == Layout.RACE) {
+            data.set("flight-speed", player.getFlySpeed());
+            data.set("collidable", player.isCollidable());
+            data.set("collidable-exceptions", player.getCollidableExemptions().stream().map(UUID::toString).toList());
+            data.set("invisible", player.isInvisible());
+            data.set("pickup", player.getCanPickupItems());
+        }
         data.set("effects", new ArrayList<>(player.getActivePotionEffects()));
         if (layout == Layout.CLASH) {
             Location location = player.getLocation();
@@ -181,6 +188,16 @@ public final class PlayerRecovery {
         boolean flight = data.getBoolean(layout.flight);
         player.setAllowFlight(flight);
         player.setFlying(flight && data.getBoolean("flying"));
+        // Pre-observer snapshots do not contain these keys.
+        if (layout == Layout.RACE && data.contains("flight-speed")) {
+            player.setFlySpeed((float) data.getDouble("flight-speed"));
+            player.setCollidable(data.getBoolean("collidable"));
+            player.getCollidableExemptions().clear();
+            for (String id : data.getStringList("collidable-exceptions"))
+                player.getCollidableExemptions().add(UUID.fromString(id));
+            player.setInvisible(data.getBoolean("invisible"));
+            player.setCanPickupItems(data.getBoolean("pickup"));
+        }
         player.setFallDistance(0);
         if (teleport != null && !teleport.test(player, original)) {
             logger.warning("The return teleport was cancelled for " + player.getName());

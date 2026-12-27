@@ -44,27 +44,67 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
     record Ring(double x,double y,double z,float yaw) {
         static final double RADIUS=10, INNER=RADIUS-1;
         double cross(double ax,double ay,double az,double bx,double by,double bz) {
-            double angle=Math.toRadians(yaw), c=Math.cos(angle), s=Math.sin(angle);
-            double a=(az-z)*c-(ax-x)*s, b=(bz-z)*c-(bx-x)*s;
-            if(Math.abs(a)<1e-8 || (a>0?b>1e-8:b< -1e-8))return Double.POSITIVE_INFINITY;
-            double t=Math.min(1,a/(a-b));
-            double u=(ax+(bx-ax)*t-x)*c+(az+(bz-az)*t-z)*s, v=ay+(by-ay)*t-y;
-            return u*u+v*v<INNER*INNER?t:Double.POSITIVE_INFINITY;
-        }
-        static final int ARROW_RANGE=15*16;
-        boolean near(double ax,double ay,double az){
-            double dx=x-ax,dy=y-ay,dz=z-az;
-            return dx*dx+dy*dy+dz*dz<=ARROW_RANGE*ARROW_RANGE;
+            return crossPlane(x, y, z, yaw, false, ax, ay, az, bx, by, bz);
         }
     }
 
-    record Gate(Point low, Point high, Ring ring) {
+    record FinishFrame(String world, double x, double y, double z, float yaw) {
+        static final double HALF = 2.5, BORDER = 1.0, OPEN = HALF - BORDER;
+
+        static FinishFrame read(ConfigurationSection config) {
+            String base = RaceMode.ELYTRA.path() + ".finish";
+            var s = config.getConfigurationSection(base + ".frame");
+            if (s == null) return null;
+            for (String key : List.of("x", "y", "z", "yaw")) {
+                if (!(s.get(key) instanceof Number n) || !Double.isFinite(n.doubleValue()))
+                    throw new IllegalArgumentException("飞行终点中心或朝向无效，请重新设置。");
+            }
+            return new FinishFrame(Point.read(config, base + ".first").world, s.getDouble("x"),
+                    s.getDouble("y"), s.getDouble("z"), (float) s.getDouble("yaw"));
+        }
+
+        Gate gate() {
+            Point center = new Point(world, (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+            return new Gate(center, center, null, List.of(), this);
+        }
+
+        double cross(double ax,double ay,double az,double bx,double by,double bz) {
+            return crossPlane(x, y, z, yaw, true, ax, ay, az, bx, by, bz);
+        }
+    }
+
+    // Intersect the swept segment with the displayed vertical plane. Coordinates
+    // u and v are local to the aperture, so the outline never counts as a hit.
+    private static double crossPlane(double x, double y, double z, float yaw, boolean square,
+                                     double ax, double ay, double az, double bx, double by, double bz) {
+        double angle = Math.toRadians(yaw), c = Math.cos(angle), s = Math.sin(angle);
+        double a = (az-z)*c - (ax-x)*s, b = (bz-z)*c - (bx-x)*s;
+        if (Math.abs(a) < 1e-8 || (a > 0 ? b > 1e-8 : b < -1e-8)) return Double.POSITIVE_INFINITY;
+        double t = Math.min(1, a/(a-b));
+        double u = (ax+(bx-ax)*t-x)*c + (az+(bz-az)*t-z)*s, v = ay+(by-ay)*t-y;
+        boolean inside = square ? Math.max(Math.abs(u), Math.abs(v)) < FinishFrame.OPEN - 1e-9
+                                : u*u+v*v < Ring.INNER*Ring.INNER;
+        return inside ? t : Double.POSITIVE_INFINITY;
+    }
+
+    record Gate(Point low, Point high, Ring ring, List<Integer> arrows, FinishFrame frame) {
+        Gate {
+            arrows = List.copyOf(arrows);
+        }
+        Gate(Point low, Point high, Ring ring) { this(low, high, ring, List.of(), null); }
         Gate(Point low,Point high){this(low,high,null);}
+
+        Gate withArrows(List<Integer> ids) {
+            return new Gate(low, high, ring, ids, frame);
+        }
         static Gate circular(String world,Ring ring){
             Point p=new Point(world,(int)Math.floor(ring.x),(int)Math.floor(ring.y),(int)Math.floor(ring.z));
             return new Gate(p,p,ring);
         }
-        Location aim(World w){return ring==null?low.center(w):new Location(w,ring.x,ring.y,ring.z);}
+        Location aim(World w) {
+            if (frame != null) return new Location(w, frame.x, frame.y, frame.z);
+            return ring == null ? low.center(w) : new Location(w, ring.x, ring.y, ring.z);
+        }
         Gate flight(ConfigurationSection config,String path){
             // Legacy cuboids define the centre and the thinner horizontal axis.
             Ring value=config.contains(path+".yaw")
@@ -88,9 +128,18 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
         void write(ConfigurationSection config, String path) {
             low.write(config, path + ".first");
             high.write(config, path + ".second");
+            if (frame != null) {
+                config.set(path + ".frame.x", frame.x);
+                config.set(path + ".frame.y", frame.y);
+                config.set(path + ".frame.z", frame.z);
+                config.set(path + ".frame.yaw", frame.yaw);
+            } else if (path.equals(RaceMode.ELYTRA.path() + ".finish")) {
+                config.set(path + ".frame", null);
+            }
             if(ring!=null){
                 config.set(path+".ring.x",ring.x);config.set(path+".ring.y",ring.y);
                 config.set(path+".ring.z",ring.z);config.set(path+".ring.yaw",ring.yaw);
+                config.set(path + ".arrows", arrows.isEmpty() ? null : arrows);
             }
         }
 
@@ -104,6 +153,7 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
         }
 
         double enter(double x0, double y0, double z0, double x1, double y1, double z1) {
+            if (frame != null) return frame.cross(x0,y0,z0,x1,y1,z1);
             if(ring!=null)return ring.cross(x0,y0,z0,x1,y1,z1);
             double[] times = {0, 1};
             return slab(x0, x1, low.x, Math.nextDown(high.x + 1.0), times)
@@ -128,6 +178,8 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
         }
 
         String describe() {
+            if (frame != null) return frame.world + " 5×5 终点框中心 (" + frame.x + ", " + frame.y + ", "
+                    + frame.z + ") 水平朝向 " + frame.yaw + "°，穿过中间 3×3 区域完赛";
             if(ring!=null)return low.world+" 圆心 ("+ring.x+", "+ring.y+", "+ring.z+") 水平朝向 "+ring.yaw+"°";
             return low.world + " (" + low.x + ", " + low.y + ", " + low.z + ") 到 (" + high.x + ", " + high.y + ", " + high.z + ")";
         }
@@ -144,7 +196,8 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
             throw new IllegalArgumentException("起点世界尚未加载。");
         }
         var checks = readChecks(config, mode);
-        Gate finish = Gate.read(config, base + ".finish", plate);
+        FinishFrame frame = mode == RaceMode.ELYTRA ? FinishFrame.read(config) : null;
+        Gate finish = frame == null ? Gate.read(config, base + ".finish", plate) : frame.gate();
         var gates = new ArrayList<Gate>();
         gates.add(start);
         gates.addAll(checks);
@@ -195,7 +248,12 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
         if (section != null) {
             for (int i = 1; i <= section.getKeys(false).size(); i++) {
                 Gate gate=Gate.read(config,path+"."+i,mode==RaceMode.PARKOUR);
-                checks.add(mode==RaceMode.ELYTRA?gate.flight(config,path+"."+i+".ring"):gate);
+                if (mode == RaceMode.ELYTRA) {
+                    String point = path + "." + i;
+                    gate = gate.flight(config, point + ".ring")
+                            .withArrows(config.getIntegerList(point + ".arrows"));
+                }
+                checks.add(gate);
             }
         }
         return checks;

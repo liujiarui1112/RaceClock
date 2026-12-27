@@ -18,6 +18,14 @@ public enum RaceMode {
         this.returnSeconds = returnSeconds;
     }
 
+    boolean supportsPortal() {
+        return this == ELYTRA || this == BOAT;
+    }
+
+    String entranceLabel() {
+        return "加入" + label;
+    }
+
     String path() {
         return "courses." + id;
     }
