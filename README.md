@@ -6,6 +6,8 @@
 
 [下载本版](https://github.com/liujiarui1112/RaceClock/releases/tag/v2.0.2) · [全部版本](https://github.com/liujiarui1112/RaceClock/releases) · [更新记录](CHANGELOG.md) · [SHA-256](SHA256SUMS.txt)
 
+[各版说明文档](docs/README.md) · [安装手册（Word）](https://github.com/liujiarui1112/RaceClock/releases/download/v2.0.2/RaceClock-2.0.2-guide.docx)
+
 ## 本版内容
 
 增加飞行箭头与检查点绑定、分项预览和观赛支持，完善水立方及离场恢复。

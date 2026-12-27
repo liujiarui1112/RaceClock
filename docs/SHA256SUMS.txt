@@ -1,0 +1,5 @@
+9f2f66c9b479140ccdda8978c58f9301d3c91fd0299dbc90e0bf882cf5aef73d  RaceClock-2.0.2-guide.docx
+f380092b0a51cd1651d0fcbee469890a8323c91c56ad11b14001dd530102a18d  RaceClock-2.0.1-guide.docx
+e9ea3974ee74acd5379f0ac5d7af65936c7d1387d4582578a14e428e901e525b  RaceClock-1.1.0-guide.docx
+4a75f13f3a8f0917969c5c2497b2f0a5ef279f6f4d3bead30e33f6304882eec5  RaceClock-1.0.2-guide.docx
+a1f590554694f226df680427853caf3bc36eb0d0d8fe5cebaf5c6c365d3b15ed  RaceClock-1.0.1-guide.docx
