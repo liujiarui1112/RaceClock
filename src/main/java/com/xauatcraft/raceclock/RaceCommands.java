@@ -60,6 +60,7 @@ final class RaceCommands implements TabExecutor, Listener {
             sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour> 加入，leave 退出，return 赛后返场，hud <text|neon> 切换显示。"));
             if (sender.hasPermission("raceclock.admin")) {
                 sender.sendMessage(Component.text("/raceclock admin <玩法> wand、pos1、pos2、start、finish、checkpoint、npc、check。"));
+                sender.sendMessage(Component.text("/raceclock admin iceboat facing [show|reset|角度] 设置冰船起点朝向。"));
             }
             return;
         }
@@ -116,6 +117,7 @@ final class RaceCommands implements TabExecutor, Listener {
                 sender.sendMessage(Component.text("已保存" + mode.label + (action.equals("start") ? "起点。" : "终点。") + gate.describe()));
             }
             case "checkpoint" -> checkpoints(sender, mode, args);
+            case "facing" -> facing(sender, mode, args);
             case "npc" -> {
                 require(args.length == 4, "在所需位置执行 npc set，执行 npc remove 移除入口。");
                 require(entrances != null, "Citizens 尚未启用。");
@@ -130,8 +132,41 @@ final class RaceCommands implements TabExecutor, Listener {
                 }
             }
             case "check" -> check(sender, mode);
-            default -> throw new IllegalArgumentException("管理操作使用 wand、pos1、pos2、start、finish、checkpoint、npc 或 check。");
+            default -> throw new IllegalArgumentException("管理操作使用 wand、pos1、pos2、start、finish、checkpoint、npc、check 或 iceboat facing。");
         }
+    }
+
+    private void facing(CommandSender sender, RaceMode mode, String[] args) {
+        require(mode == RaceMode.BOAT, "只有冰船狂飙可以设置统一出发朝向。");
+        require(args.length <= 4, "用法 /raceclock admin iceboat facing [show|reset|角度]。");
+        String action = args.length == 4 ? args[3].toLowerCase(Locale.ROOT) : "";
+        var config = plugin.getConfig();
+        switch (action) {
+            case "show" -> sender.sendMessage(Component.text(describeFacing(Course.boatStartYaw(config))));
+            case "reset" -> {
+                config.set(Course.BOAT_START_YAW, null);
+                save();
+                sender.sendMessage(Component.text(describeFacing(null)));
+            }
+            default -> {
+                float yaw;
+                try {
+                    yaw = action.isEmpty() ? player(sender).getLocation().getYaw() : Float.parseFloat(action);
+                } catch (NumberFormatException invalid) {
+                    throw new IllegalArgumentException("请输入角度，或在游戏内面对出发方向执行 facing。");
+                }
+                require(Float.isFinite(yaw), "冰船起点朝向必须是有效的角度。");
+                float normalized = org.bukkit.Location.normalizeYaw(yaw);
+                config.set(Course.BOAT_START_YAW, (double) normalized);
+                save();
+                sender.sendMessage(Component.text(describeFacing(normalized)));
+            }
+        }
+    }
+
+    private static String describeFacing(Float yaw) {
+        return yaw == null ? "冰船起点朝向为自动，面向第一个检查点，没有检查点时面向终点。"
+                : "冰船起点的统一朝向为 " + yaw + "°，下次开赛生效。";
     }
 
     private void giveWand(Player player, RaceMode mode) {
@@ -295,6 +330,9 @@ final class RaceCommands implements TabExecutor, Listener {
             require(!course.spawns(1, List.of()).isEmpty(), "起点区域没有安全的出生点。");
         }
         sender.sendMessage(Component.text(mode.label + "赛道配置有效。起点 " + course.start().describe() + "。"));
+        if (mode == RaceMode.BOAT) {
+            sender.sendMessage(Component.text(describeFacing(course.startYaw())));
+        }
         showCheckpoints(sender, course.checks());
         sender.sendMessage(Component.text("终点 " + course.finish().describe() + "。"));
         if (entrances == null || !entrances.exists(mode)) {
@@ -348,6 +386,9 @@ final class RaceCommands implements TabExecutor, Listener {
                 values.addAll(MODES);
             } else if (args.length == 3) {
                 values.addAll(List.of("wand", "pos1", "pos2", "start", "finish", "checkpoint", "npc", "check"));
+                if (args[1].equalsIgnoreCase("iceboat")) { values.add("facing"); }
+            } else if (args.length == 4 && args[1].equalsIgnoreCase("iceboat") && args[2].equalsIgnoreCase("facing")) {
+                values.addAll(List.of("show", "reset", "0", "90", "180", "-90"));
             } else if (args.length == 4 && args[2].equalsIgnoreCase("npc")) {
                 values.addAll(List.of("set", "remove"));
             } else if (args.length == 4 && args[2].equalsIgnoreCase("checkpoint")) {

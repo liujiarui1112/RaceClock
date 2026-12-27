@@ -1,19 +1,19 @@
 # 竞速计时 · RaceClock
 
-**1.0.1** · Minecraft Java 26.2 · Paper · Java 25
+**1.0.2** · Minecraft Java 26.2 · Paper · Java 25
 
 为鞘翅飞行、冰船和跑酷等比赛提供赛道管理、个人计时与成绩记录。
 
-[下载本版](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.0.1) · [全部版本](https://github.com/liujiarui1112/RaceClock/releases) · [更新记录](CHANGELOG.md) · [SHA-256](SHA256SUMS.txt)
+[下载本版](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.0.2) · [全部版本](https://github.com/liujiarui1112/RaceClock/releases) · [更新记录](CHANGELOG.md) · [SHA-256](SHA256SUMS.txt)
 
 ## 本版内容
 
-提供飞行、冰船和跑酷三个项目，记录个人最好成绩并支持计时界面切换。
+增加冰船起点朝向设置，改善起跑前的船只朝向控制。
 
 | 文件 | 用途 |
 | --- | --- |
-| [RaceClock-1.0.1-paper26.2.jar](https://github.com/liujiarui1112/RaceClock/releases/download/v1.0.1/RaceClock-1.0.1-paper26.2.jar) | 服务端插件 |
-| [RaceClock-1.x-HUD-mc26.2.zip](https://github.com/liujiarui1112/RaceClock/releases/download/v1.0.1/RaceClock-1.x-HUD-mc26.2.zip) | 可选的客户端界面包 |
+| [RaceClock-1.0.2-paper26.2.jar](https://github.com/liujiarui1112/RaceClock/releases/download/v1.0.2/RaceClock-1.0.2-paper26.2.jar) | 服务端插件 |
+| [RaceClock-1.x-HUD-mc26.2.zip](https://github.com/liujiarui1112/RaceClock/releases/download/v1.0.2/RaceClock-1.x-HUD-mc26.2.zip) | 可选的客户端界面包 |
 
 ## 快速开始
 
@@ -25,7 +25,7 @@
 
 ## 安装
 
-1. 停止 目标子服，把 `RaceClock-1.0.1-paper26.2.jar` 放进该 Paper 子服的 `plugins/`。升级时先移走旧 RaceClock JAR，保留 `plugins/RaceClock/` 数据目录及已有的 Citizens 和 WoolClash。启动后确认控制台显示启用了 `RaceClock v1.0.1`。
+1. 停止 目标子服，把 `RaceClock-1.0.2-paper26.2.jar` 放进该 Paper 子服的 `plugins/`。升级时先移走旧 RaceClock JAR，保留 `plugins/RaceClock/` 数据目录及已有的 Citizens 和 WoolClash。启动后确认控制台显示启用了 `RaceClock v1.0.2`。
 2. 下载本页随附的 HUD 界面包，放入客户端 `resourcepacks/` 并启用。
 3. 进服输入 `/raceclock hud neon` 显示霓虹计时器。使用原版界面的玩家可用 `/raceclock hud text`。玩家的选择会保存。所有客户端都已启用合并包时，服管可把 `plugins/RaceClock/config.yml` 的 `hud.default` 设为 `neon`，重启后为尚未选择样式的玩家默认启用霓虹 HUD。
 
@@ -56,6 +56,8 @@
 
 起点、检查点和终点应在同一个世界且互不重叠。检查点和终点可在宽度和高度方向覆盖整条通道。冰船的起点选在冰面上方供船体占用的空间，给两侧留出转向距离。多人起点须能为每名玩家分配水平距离大于两格的出生位置。建议用两名以上的普通玩家在目标赛道试跑一次，核对出生位置、每道检查点和你的领地插件权限。
 
+设置冰船出发方向时，面向赛道前方，执行 `/raceclock admin iceboat facing`。指令记录水平朝向，下次开赛时玩家和赛船统一朝向。用 `facing show` 查看，用 `facing reset` 恢复自动朝向。也可在 `facing` 后填角度，0° 朝南、90° 朝西、180° 朝北、-90° 朝东。
+
 ## 设置跑酷王国
 
 执行 `/raceclock admin parkour wand` 并把选点斧放在主手，左键或右键点一下要绑定的压力板，再执行相应的保存命令。每保存一块板后重新点选下一块。也可用准星对准压力板直接保存。
@@ -74,7 +76,7 @@
 ## 参赛和结算
 
 - 飞行和冰船加入后看到「单人模式」「多人模式」「退出游戏」。单人立即进起点倒计时。多人按 2–3 人 30 秒、4–5 人 20 秒、6–7 人 15 秒、8 人起 10 秒等待。人数变化只能缩短已启动的倒计时，降到 1 人时重置为等待状态。起点容量不足时保留队列。
-- 飞行、冰船传到起点后倒数 10 秒再开表。过点错序或提前撞终点时暂停并回拉，恢复后继续累计时间。参赛者只能破坏自己的赛船，拆船后可重新放置。
+- 飞行、冰船传到起点后倒数 10 秒再开表。冰船倒计时期间玩家留在座位上，可以转动视角，船保持原位和出发方向，到点即可驾驶。过点错序或提前撞终点时暂停并回拉，恢复后继续累计时间。参赛者只能破坏自己的赛船，拆船后可重新放置。
 - 跑酷踩起点板就开表，右键回档书回到最近的有效金板。还没通过金板时回起点。回档期间计时继续。
 - 有效完赛时，聊天栏显示本次用时和该玩法的个人最好用时，顶部计时器停在本局最终读数。发生过跳点的局仍可走完整条赛道并查看本次用时，个人最好成绩按无跳点的有效完赛统计。
 - 完赛后点「返回入口」或用 `/raceclock return` 可立即回 NPC。点「退出游戏」或用 `/raceclock leave` 原地关闭结算。两种操作都关闭顶部计时器。飞行和冰船从本人完赛起 30 秒自动返回，跑酷为 60 秒。

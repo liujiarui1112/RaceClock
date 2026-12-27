@@ -4,62 +4,76 @@ import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageColor, ImageDraw
 
 
 HEIGHT = 22
+BACKGROUND_ALPHA = round(255 * 0.75)
 SEGMENTS = (
-    (1, 4, 4, 4), (4, 5, 4, 10), (4, 12, 4, 17), (1, 18, 4, 18),
-    (1, 12, 1, 17), (1, 5, 1, 10), (1, 11, 4, 11),
+    (1, 6, 4, 6), (5, 7, 5, 10), (5, 12, 5, 15), (1, 16, 4, 16),
+    (0, 12, 0, 15), (0, 7, 0, 10), (1, 11, 4, 11),
 )
 NUMBERS = ('012345', '12', '01634', '01236', '1256', '05236', '054236', '012', '0123456', '012356')
 
 
 def body(width):
-    tile = Image.new('RGBA', (width, HEIGHT), '#160e2a')
+    tile = Image.new('RGBA', (width, HEIGHT), (*ImageColor.getrgb('#140c27'), BACKGROUND_ALPHA))
     draw = ImageDraw.Draw(tile)
-    draw.line((0, 0, width - 1, 0), fill='#48265e')
-    draw.line((0, 1, width - 1, 1), fill='#291542')
-    draw.line((0, 2, width - 1, 2), fill='#211137')
-    draw.line((0, 19, width - 1, 19), fill='#211137')
-    draw.line((0, 20, width - 1, 20), fill='#291542')
-    draw.line((0, 21, width - 1, 21), fill='#48265e')
+    for y, color in ((0, '#4f367d'), (1, '#253662'), (3, '#201331'),
+                     (18, '#1e1232'), (20, '#4a255d'), (21, '#643567')):
+        draw.line((0, y, width - 1, y), fill=(*ImageColor.getrgb(color), BACKGROUND_ALPHA))
+    draw.line((0, 1, min(2, width - 1), 1), fill='#507ce8')
+    draw.line((max(0, width - 3), 20, width - 1, 20), fill='#cb49aa')
+    if width >= 6:
+        draw.point((4, 2), fill='#64d8ff')
+        draw.point((2, 19), fill='#f76fc9')
     return tile
 
 
 def cap(mirror=False):
     tile = body(7)
     draw = ImageDraw.Draw(tile)
-    for y in range(HEIGHT):
-        inset = 3 - min(3, y, HEIGHT - y - 1)
+    curve = (6, 5, 4, 3, 2, 2, 1, 1, 0, 0, 0)
+    outer, inner = ('#f64bc4', '#ff9ee7') if mirror else ('#6876ff', '#6ceeff')
+    halo = '#622c8d' if mirror else '#25446f'
+    for y, inset in enumerate(curve + curve[::-1]):
         if inset:
             draw.line((0, y, inset - 1, y), fill=(0, 0, 0, 0))
-        draw.point((inset, y), fill='#65418a')
-    draw.line((1, 6, 1, 15), fill='#50d1e9')
-    draw.line((2, 7, 2, 14), fill='#2d5374')
-    draw.line((4, 1, 6, 1), fill='#8d409f')
-    draw.line((4, 20, 6, 20), fill='#8d409f')
+        draw.point((inset, y), fill=outer if 2 <= y < HEIGHT - 2 else '#814ba5')
+        if inset < tile.width - 1:
+            draw.point((inset + 1, y), fill=inner if 4 <= y < HEIGHT - 4 else halo)
+        if inset < tile.width - 2:
+            draw.point((inset + 2, y), fill=halo)
+        if y in (6, 9, 12, 15) and inset < tile.width - 3:
+            draw.point((inset + 3, y), fill=outer)
+        if y in (3, 18) and inset < tile.width - 3:
+            draw.line((inset + 2, y, inset + 3, y), fill=inner)
     return tile.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if mirror else tile
 
 
 def punctuation():
-    tile = body(4)
+    tile = body(3)
     draw = ImageDraw.Draw(tile)
-    for y in (8, 14):
-        draw.point((1, y), fill='#ff67cb')
-        draw.point((2, y), fill='#c32e9d')
+    for y in (8, 13):
+        draw.rectangle((1, y, 2, y + 1), fill='#aa346f')
+        draw.point((1, y), fill='#ff9ada')
     return tile
 
 
 def digit(number):
-    tile = body(6)
+    tile = body(7)
     draw = ImageDraw.Draw(tile)
     enabled = NUMBERS[number]
     for i, (x1, y1, x2, y2) in enumerate(SEGMENTS):
         if str(i) in enabled:
-            draw.line((x1, y1, x2, y2), fill='#ff72cf')
+            if x1 == x2:
+                inner = x1 + 1 if x1 == 0 else x1 - 1
+                draw.line((inner, y1 + 1, inner, y2 - 1), fill='#962962')
+            else:
+                draw.line((x1 + 1, y1 + 1, x2 - 1, y1 + 1), fill='#962962')
+            draw.line((x1, y1, x2, y2), fill='#ff82cf')
         else:
-            draw.line((x1, y1, x2, y2), fill='#331836')
+            draw.line((x1, y1, x2, y2), fill=(*ImageColor.getrgb('#281634'), BACKGROUND_ALPHA))
     return tile
 
 

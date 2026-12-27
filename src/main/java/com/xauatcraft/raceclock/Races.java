@@ -13,6 +13,7 @@ import org.bukkit.Tag;
 import org.bukkit.block.Block;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Boat;
+import org.bukkit.entity.Interaction;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -53,6 +54,7 @@ final class Races {
         Course.Point lastPlate;
         RaceAssets.BoatKind boatKind;
         Boat boat;
+        Interaction boatStartLock;
         BlockDisplay marker;
         int next;
         long deadline;
@@ -287,15 +289,27 @@ final class Races {
 
     private void cleanup(Player player, Session run) {
         own(player, () -> {
-            if (run.boat != null) {
-                run.boat.remove();
-                run.boat = null;
-            }
+            removeBoat(run);
             if (run.marker != null) {
                 run.marker.remove();
                 run.marker = null;
             }
         });
+    }
+
+    private static void removeBoat(Session run) {
+        if (run.boat != null) {
+            run.boat.remove();
+            run.boat = null;
+        }
+        releaseBoatSteering(run);
+    }
+
+    private static void releaseBoatSteering(Session run) {
+        if (run.boatStartLock != null) {
+            run.boatStartLock.remove();
+            run.boatStartLock = null;
+        }
     }
 
     void disconnect(Player player) {
@@ -361,10 +375,14 @@ final class Races {
                 case AT_PLATE -> plate(player, player.getLocation());
                 case FROZEN -> {
                     if (tick >= run.deadline) {
+                        if (run.mode == RaceMode.BOAT && !holdBoat(player, run)) {
+                            continue;
+                        }
                         run.last = position(player, run);
                         run.clock.resume(now);
                         run.phase = Phase.LIVE;
                         if (run.boat != null) {
+                            releaseBoatSteering(run);
                             run.boat.setGravity(true);
                         }
                         player.clearTitle();
@@ -531,7 +549,7 @@ final class Races {
     }
 
     private void hold(Player player, Session run) {
-        if (run.boat != null) {
+        if (run.mode == RaceMode.BOAT) {
             holdBoat(player, run);
         } else {
             Location live = player.getLocation();
@@ -542,26 +560,37 @@ final class Races {
         }
     }
 
-    void holdBoat(Player player, Session run) {
-        Boat boat = run.boat;
-        if (boat == null || !boat.isValid()) {
-            try {
+    boolean holdBoat(Player player, Session run) {
+        try {
+            Boat boat = run.boat;
+            if (boat == null || !boat.isValid() || run.boatStartLock == null || !run.boatStartLock.isValid()
+                    || !boat.getPassengers().equals(List.of(run.boatStartLock, player))) {
+                own(player, () -> removeBoat(run));
                 board(player, run, run.spawn, true);
-            } catch (IllegalStateException failure) {
-                removeSession(player, run, true);
-                message(player, "赛船未能留在起点，本场已退出。");
+                boat = run.boat;
             }
-            return;
+            Location current = boat.getLocation();
+            if (current.getWorld() != run.spawn.getWorld() || current.distanceSquared(run.spawn) > 1e-6) {
+                Boat currentBoat = boat;
+                own(player, () -> {
+                    if (!currentBoat.teleport(run.spawn, PlayerTeleportEvent.TeleportCause.PLUGIN)) {
+                        throw new IllegalStateException("Race boat could not return to its starting point");
+                    }
+                });
+            } else if (Math.abs(Location.normalizeYaw(current.getYaw() - run.spawn.getYaw())) > 1e-3
+                    || Math.abs(current.getPitch()) > 1e-3) {
+                boat.setRotation(run.spawn.getYaw(), 0);
+            }
+            if (boat.getVelocity().lengthSquared() > 0) {
+                boat.setVelocity(new Vector());
+            }
+            return true;
+        } catch (IllegalStateException failure) {
+            plugin.getLogger().log(Level.WARNING, "Could not hold the race boat at the start", failure);
+            removeSession(player, run, true);
+            message(player, "赛船未能留在起点，本场已退出。");
+            return false;
         }
-        if (boat.getLocation().distanceSquared(run.spawn) > 1e-6 || !boat.getPassengers().contains(player)) {
-            own(player, () -> {
-                boat.teleport(run.spawn, PlayerTeleportEvent.TeleportCause.PLUGIN);
-                if (!boat.getPassengers().contains(player)) {
-                    boat.addPassenger(player);
-                }
-            });
-        }
-        boat.setVelocity(new Vector());
     }
 
     private void board(Player player, Session run, Location point, boolean frozen) {
@@ -570,6 +599,13 @@ final class Races {
             run.boat.setGravity(!frozen);
             if (!run.boat.addPassenger(player)) {
                 throw new IllegalStateException("Could not ride the race boat");
+            }
+            if (frozen) {
+                run.boat.setRotation(point.getYaw(), 0);
+                run.boatStartLock = assets.lockBoatSteering(run.boat, player, run.token);
+                if (!run.boat.getPassengers().equals(List.of(run.boatStartLock, player))) {
+                    throw new IllegalStateException("Could not reserve the first seat of the race boat");
+                }
             }
         });
     }

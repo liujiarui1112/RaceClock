@@ -14,7 +14,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
-record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate finish) {
+record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate finish, Float startYaw) {
+    static final String BOAT_START_YAW = RaceMode.BOAT.path() + ".start-yaw";
     record Point(String world, int x, int y, int z) {
         static Point at(Location location) {
             return new Point(location.getWorld().getName(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
@@ -137,7 +138,18 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
         if (width > 65_536 || depth > 65_536 || width * depth * height > 65_536) {
             throw new IllegalArgumentException("起点出生区域过大，请缩小到 65536 格以内。");
         }
-        return new Course(mode, world, start, List.copyOf(checks), finish);
+        return new Course(mode, world, start, List.copyOf(checks), finish, mode == RaceMode.BOAT ? boatStartYaw(config) : null);
+    }
+
+    static Float boatStartYaw(ConfigurationSection config) {
+        Object raw = config.get(BOAT_START_YAW);
+        if (raw == null) {
+            return null;
+        }
+        if (!(raw instanceof Number number) || !Float.isFinite(number.floatValue())) {
+            throw new IllegalArgumentException("冰船起点朝向必须是有效的角度。请用 facing 重新设置。");
+        }
+        return Location.normalizeYaw(number.floatValue());
     }
 
     static ArrayList<Gate> readChecks(ConfigurationSection config, RaceMode mode) {
@@ -189,6 +201,10 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
                     if (assigned.size() == count) {
                         Location aim = (checks.isEmpty() ? finish : checks.getFirst()).low.center(world);
                         for (Location spawn : assigned) {
+                            if (startYaw != null) {
+                                spawn.setYaw(startYaw);
+                                continue;
+                            }
                             var facing = aim.toVector().subtract(spawn.toVector());
                             facing.setY(0);
                             if (facing.lengthSquared() > 0) {

@@ -1,5 +1,9 @@
 # 更新记录
 
+## [v1.0.2](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.0.2)
+
+增加冰船起点朝向设置，改善起跑前的船只朝向控制。
+
 ## [v1.0.1](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.0.1)
 
 提供飞行、冰船和跑酷三个项目，记录个人最好成绩并支持计时界面切换。

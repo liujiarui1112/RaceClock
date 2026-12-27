@@ -1,5 +1,6 @@
 package com.xauatcraft.raceclock;
 
+import com.google.common.collect.ImmutableList;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.Fireworks;
 import net.kyori.adventure.text.Component;
@@ -11,6 +12,7 @@ import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Boat;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Interaction;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -89,6 +91,33 @@ final class RaceAssets {
             entity.setPersistent(false);
             tag(entity, "boat", owner, token);
         });
+    }
+
+    Interaction lockBoatSteering(Boat boat, Player player, UUID token) {
+        var lock = boat.getWorld().spawn(boat.getLocation(), Interaction.class, entity -> {
+            entity.setInteractionWidth(0);
+            entity.setInteractionHeight(0);
+            entity.setGravity(false);
+            entity.setInvulnerable(true);
+            entity.setPersistent(false);
+            tag(entity, "boat_start_lock", player.getUniqueId(), token);
+        });
+        try {
+            if (!boat.addPassenger(lock) || !boat.getPassengers().equals(List.of(player, lock))) {
+                throw new IllegalStateException("Could not reserve the starter seat");
+            }
+            // Vanilla clients steer only from the first seat. Bukkit boards players first and has no reorder API.
+            var entityType = Class.forName("net.minecraft.world.entity.Entity");
+            var passengers = entityType.getDeclaredField("passengers");
+            passengers.setAccessible(true);
+            Object handle = boat.getClass().getMethod("getHandle").invoke(boat);
+            ImmutableList<?> seated = (ImmutableList<?>) passengers.get(handle);
+            passengers.set(handle, seated.reverse());
+            return lock;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            lock.remove();
+            throw new IllegalStateException("Could not lock race boat controls on this Paper build", error);
+        }
     }
 
     BlockDisplay marker(Location point, Player owner, UUID token) {
