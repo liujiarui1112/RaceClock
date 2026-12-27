@@ -221,20 +221,11 @@ record Course(RaceMode mode, World world, Gate start, List<Gate> checks, Gate fi
 
     Location parkourArrival() {
         Location plate = start.low.center(world);
-        for (int radius = 1; radius <= 3; radius++) {
-            for (int x = -radius; x <= radius; x++) {
-                for (int z = -radius; z <= radius; z++) {
-                    if (Math.max(Math.abs(x), Math.abs(z)) == radius) {
-                        Location spot = plate.clone().add(x, 0, z);
-                        if (safe(spot, false) && spot.clone().subtract(0, 1, 0).getBlock().getType().isSolid()
-                                && !Tag.PRESSURE_PLATES.isTagged(spot.getBlock().getType())) {
-                            return spot.setDirection(plate.toVector().subtract(spot.toVector()));
-                        }
-                    }
-                }
-            }
-        }
-        return null;
+        if (!safe(plate, false) || !Tag.PRESSURE_PLATES.isTagged(plate.getBlock().getType())
+                || !plate.clone().subtract(0, 1, 0).getBlock().getType().isSolid()) return null;
+        var aim = (checks.isEmpty() ? finish : checks.getFirst()).low.center(world);
+        var dir = aim.toVector().subtract(plate.toVector()).setY(0);
+        return dir.lengthSquared() == 0 ? plate : plate.setDirection(dir);
     }
 
     static boolean safe(Location location, boolean boat) {

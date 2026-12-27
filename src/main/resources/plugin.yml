@@ -1,5 +1,5 @@
 name: RaceClock
-version: '1.0.2'
+version: '1.1.0'
 main: com.xauatcraft.raceclock.RaceClockPlugin
 api-version: '26.2'
 softdepend: [Citizens]
@@ -13,3 +13,4 @@ permissions:
     default: true
   raceclock.admin:
     default: op
+

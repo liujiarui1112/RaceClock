@@ -92,6 +92,7 @@ final class Races {
     private final BestTimes bestTimes;
     private final Function<RaceMode, Location> entranceLocation;
     final RaceAssets assets;
+    final FlightGuide guide;
     private final Map<UUID, Session> sessions = new HashMap<>();
     private final Map<RaceMode, Queue> queues = new EnumMap<>(RaceMode.class);
     private final Set<UUID> internal = new HashSet<>();
@@ -104,6 +105,7 @@ final class Races {
         this.bestTimes = bestTimes;
         this.entranceLocation = entranceLocation;
         assets = new RaceAssets(plugin);
+        guide = new FlightGuide(plugin);
         queues.put(RaceMode.ELYTRA, new Queue());
         queues.put(RaceMode.BOAT, new Queue());
         refreshParkour();
@@ -157,7 +159,7 @@ final class Races {
         }
         Location arrival = mode == RaceMode.PARKOUR ? course.parkourArrival() : null;
         if (mode == RaceMode.PARKOUR && arrival == null) {
-            message(player, "起点压力板旁没有可站立的入口位置。");
+            message(player, "起点压力板上方受阻或缺少支撑。");
             return;
         }
         if (!removeSession(player, old, false)) {
@@ -171,10 +173,10 @@ final class Races {
             run.course = course;
             if (!warp(player, arrival)) {
                 sessions.remove(player.getUniqueId());
-                message(player, "未能传送到起点压力板旁。");
+                message(player, "未能传送到起点压力板上。");
                 return;
             }
-            player.sendMessage(PREFIX.append(Component.text("踩起点压力板开始 " )).append(exit(run)));
+            plate(player, player.getLocation());
             return;
         }
         var run = newSession(player, mode, Phase.QUEUED);
@@ -246,8 +248,29 @@ final class Races {
         }
         boolean result = run.phase == Phase.RESULT || run.phase == Phase.FINISHING;
         if (removeSession(player, run, !result)) {
-            message(player, result ? "已退出结算。" : "已退出" + run.mode.label + "。");
+            player.sendMessage(PREFIX.append(Component.text("已退出" + run.mode.label + "。 ")).append(home(run)));
         }
+    }
+
+    private static Component home(Session run) {
+        return Component.text("[返回入口]", NamedTextColor.YELLOW, TextDecoration.UNDERLINED)
+                .clickEvent(ClickEvent.runCommand("/raceclock return " + run.mode.id));
+    }
+
+    void returnToEntrance(Player player, RaceMode mode) {
+        if (!canJoin(player)) return;
+        Session run = session(player);
+        if (run != null && run.phase != Phase.RESULT && run.phase != Phase.FINISHING) {
+            player.sendMessage(PREFIX.append(Component.text("请先退出当前比赛，再点击原入口。 ")).append(exit(run)));
+            return;
+        }
+        Location target = entranceLocation.apply(mode);
+        if (target == null || !target.isWorldLoaded()) {
+            message(player, mode.label + "入口不可用，请联系管理员。");
+            return;
+        }
+        if (!removeSession(player, run, false)) return;
+        if (!warp(player, target)) message(player, "返回入口失败，请检查传送权限。");
     }
 
     void returnFromResult(Player player, String token) {
@@ -288,6 +311,7 @@ final class Races {
     }
 
     private void cleanup(Player player, Session run) {
+        if (run.mode == RaceMode.ELYTRA) guide.hide(player);
         own(player, () -> {
             removeBoat(run);
             if (run.marker != null) {
@@ -361,6 +385,7 @@ final class Races {
 
     void tick() {
         tick++;
+        guide.tick(tick, sessions);
         long now = System.nanoTime();
         for (var entry : List.copyOf(sessions.entrySet())) {
             Player player = Bukkit.getPlayer(entry.getKey());
@@ -782,7 +807,7 @@ final class Races {
         }
         run.phase = Phase.RESULT;
         run.deadline = tick + run.mode.returnSeconds * RaceRules.TICKS;
-        player.sendMessage(PREFIX.append(button("返回入口", "return", run)).append(Component.space()).append(exit(run)));
+        player.sendMessage(PREFIX.append(Component.text(run.mode.label + " ")).append(home(run)).append(Component.space()).append(exit(run)));
         player.sendActionBar(Component.text(run.mode.returnSeconds + " 秒后返回入口", NamedTextColor.YELLOW));
     }
 
@@ -877,6 +902,7 @@ final class Races {
     }
 
     void close() {
+        guide.close();
         for (Player player : Bukkit.getOnlinePlayers()) {
             removeSession(player, session(player), false);
         }

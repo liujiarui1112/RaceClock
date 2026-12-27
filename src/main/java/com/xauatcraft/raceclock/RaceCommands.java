@@ -57,9 +57,10 @@ final class RaceCommands implements TabExecutor, Listener {
 
     private void run(CommandSender sender, String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour> 加入，leave 退出，return 赛后返场，hud <text|neon> 切换显示。"));
+            sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour> 加入，leave 退出，return <玩法> 返回该入口，hud <text|neon> 切换显示。"));
             if (sender.hasPermission("raceclock.admin")) {
                 sender.sendMessage(Component.text("/raceclock admin <玩法> wand、pos1、pos2、start、finish、checkpoint、npc、check。"));
+                sender.sendMessage(Component.text("/raceclock admin elytra arrow add|set|list|remove|preview|off 设置飞行指引。"));
                 sender.sendMessage(Component.text("/raceclock admin iceboat facing [show|reset|角度] 设置冰船起点朝向。"));
             }
             return;
@@ -79,7 +80,9 @@ final class RaceCommands implements TabExecutor, Listener {
                 if (args[0].equalsIgnoreCase("leave")) {
                     races.leave(player(sender), token);
                 } else {
-                    races.returnFromResult(player(sender), token);
+                    if (token != null && MODES.contains(token.toLowerCase(Locale.ROOT))) {
+                        races.returnToEntrance(player(sender), RaceMode.parse(token));
+                    } else races.returnFromResult(player(sender), token);
                 }
             }
             case "hud" -> {
@@ -103,6 +106,10 @@ final class RaceCommands implements TabExecutor, Listener {
         RaceMode mode = RaceMode.parse(args[1]);
         String action = args[2].toLowerCase(Locale.ROOT);
         switch (action) {
+            case "arrow" -> {
+                require(mode == RaceMode.ELYTRA, "只有飞行大赛支持路线箭头。");
+                races.guide.command(player(sender), args);
+            }
             case "wand" -> giveWand(player(sender), mode);
             case "pos1", "pos2" -> {
                 require(mode != RaceMode.PARKOUR, "跑酷可用选点斧点选压力板，或用准星对准要保存的板。");
@@ -325,7 +332,7 @@ final class RaceCommands implements TabExecutor, Listener {
     private void check(CommandSender sender, RaceMode mode) {
         Course course = Course.read(plugin.getConfig(), mode);
         if (mode == RaceMode.PARKOUR) {
-            require(course.parkourArrival() != null, "起点压力板附近缺少可站立的入口位置。");
+            require(course.parkourArrival() != null, "起点压力板上方受阻或缺少支撑。");
         } else {
             require(!course.spawns(1, List.of()).isEmpty(), "起点区域没有安全的出生点。");
         }
@@ -377,7 +384,7 @@ final class RaceCommands implements TabExecutor, Listener {
         if (args.length == 1) {
             values.addAll(List.of("join", "leave", "return", "solo", "multi", "hud"));
             if (sender.hasPermission("raceclock.admin")) { values.add("admin"); }
-        } else if (args.length == 2 && args[0].equalsIgnoreCase("join")) {
+        } else if (args.length == 2 && (args[0].equalsIgnoreCase("join") || args[0].equalsIgnoreCase("return"))) {
             values.addAll(MODES);
         } else if (args.length == 2 && args[0].equalsIgnoreCase("hud")) {
             values.addAll(List.of("text", "neon"));
@@ -387,6 +394,9 @@ final class RaceCommands implements TabExecutor, Listener {
             } else if (args.length == 3) {
                 values.addAll(List.of("wand", "pos1", "pos2", "start", "finish", "checkpoint", "npc", "check"));
                 if (args[1].equalsIgnoreCase("iceboat")) { values.add("facing"); }
+                if (args[1].equalsIgnoreCase("elytra")) values.add("arrow");
+            } else if (args.length == 4 && args[2].equalsIgnoreCase("arrow")) {
+                values.addAll(List.of("add","set","list","remove","preview","off"));
             } else if (args.length == 4 && args[1].equalsIgnoreCase("iceboat") && args[2].equalsIgnoreCase("facing")) {
                 values.addAll(List.of("show", "reset", "0", "90", "180", "-90"));
             } else if (args.length == 4 && args[2].equalsIgnoreCase("npc")) {

@@ -67,7 +67,7 @@ final class CitizensEntrances implements Entrances, Listener {
             npc.destroy();
             CitizensAPI.getNPCRegistry().saveToStore();
         }
-        plugin.getConfig().set(mode.path() + ".npc.uuid", null);
+        plugin.getConfig().set(mode.path() + ".npc", null);
         plugin.saveConfig();
     }
 

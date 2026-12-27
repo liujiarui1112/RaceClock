@@ -1,5 +1,9 @@
 # 更新记录
 
+## [v1.1.0](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.1.0)
+
+加入飞行引导箭头的设置、预览与关闭功能。
+
 ## [v1.0.2](https://github.com/liujiarui1112/RaceClock/releases/tag/v1.0.2)
 
 增加冰船起点朝向设置，改善起跑前的船只朝向控制。
