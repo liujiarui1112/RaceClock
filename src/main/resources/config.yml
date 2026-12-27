@@ -1,0 +1,5 @@
+hud:
+  # Set to neon for all players if the combined pack is distributed with the client.
+  default: text
+  players: {}
+courses: {}

@@ -1,0 +1,360 @@
+package com.xauatcraft.raceclock;
+
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Tag;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabExecutor;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.UUID;
+
+final class RaceCommands implements TabExecutor, Listener {
+    private record Selector(UUID player, RaceMode mode) {}
+    private record Selection(Course.Point first, Course.Point second) {}
+    private static final List<String> MODES = List.of("elytra", "iceboat", "parkour");
+    private final JavaPlugin plugin;
+    private final Races races;
+    private final Entrances entrances;
+    private final NamespacedKey wandKey;
+    private final Map<Selector, Selection> selections = new HashMap<>();
+    private final Map<UUID, Course.Point> selectedPlates = new HashMap<>();
+
+    RaceCommands(JavaPlugin plugin, Races races, Entrances entrances) {
+        this.plugin = plugin;
+        this.races = races;
+        this.entrances = entrances;
+        this.wandKey = new NamespacedKey(plugin, "selection_wand");
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        try {
+            run(sender, args);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            sender.sendMessage(Component.text(error.getMessage()));
+        }
+        return true;
+    }
+
+    private void run(CommandSender sender, String[] args) {
+        if (args.length == 0) {
+            sender.sendMessage(Component.text("/raceclock join <elytra|iceboat|parkour> 加入，leave 退出，return 赛后返场，hud <text|neon> 切换显示。"));
+            if (sender.hasPermission("raceclock.admin")) {
+                sender.sendMessage(Component.text("/raceclock admin <玩法> wand、pos1、pos2、start、finish、checkpoint、npc、check。"));
+            }
+            return;
+        }
+        String token = args.length == 2 ? args[1] : null;
+        switch (args[0].toLowerCase(Locale.ROOT)) {
+            case "join" -> {
+                require(args.length == 2, "用法 /raceclock join <elytra|iceboat|parkour>。");
+                races.join(player(sender), RaceMode.parse(args[1]));
+            }
+            case "solo", "multi" -> {
+                require(args.length <= 2, "用法 /raceclock solo 或 /raceclock multi。");
+                races.select(player(sender), args[0].equalsIgnoreCase("solo"), token);
+            }
+            case "leave", "return" -> {
+                require(args.length <= 2, "用法 /raceclock leave 或 /raceclock return。");
+                if (args[0].equalsIgnoreCase("leave")) {
+                    races.leave(player(sender), token);
+                } else {
+                    races.returnFromResult(player(sender), token);
+                }
+            }
+            case "hud" -> {
+                require(args.length == 2 && List.of("text", "neon").contains(args[1].toLowerCase(Locale.ROOT)),
+                        "用法 /raceclock hud <text|neon>。");
+                Player player = player(sender);
+                String mode = args[1].toLowerCase(Locale.ROOT);
+                plugin.getConfig().set("hud.players." + player.getUniqueId(), mode);
+                plugin.saveConfig();
+                races.updateHud(player);
+                Races.message(player, "已切换为" + (mode.equals("neon") ? "霓虹计时器。请启用合并资源包。" : "原版文字计时器。"));
+            }
+            case "admin" -> admin(sender, args);
+            default -> throw new IllegalArgumentException("用 /raceclock 查看命令。");
+        }
+    }
+
+    private void admin(CommandSender sender, String[] args) {
+        require(sender.hasPermission("raceclock.admin"), "需要 raceclock.admin 权限。");
+        require(args.length >= 3, "用法 /raceclock admin <elytra|iceboat|parkour> <操作>。");
+        RaceMode mode = RaceMode.parse(args[1]);
+        String action = args[2].toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "wand" -> giveWand(player(sender), mode);
+            case "pos1", "pos2" -> {
+                require(mode != RaceMode.PARKOUR, "跑酷可用选点斧点选压力板，或用准星对准要保存的板。");
+                Player player = player(sender);
+                mark(player, mode, action.equals("pos1"), Course.Point.at(player.getLocation()));
+            }
+            case "start", "finish" -> {
+                Course.Gate gate = selection(player(sender), mode);
+                gate.write(plugin.getConfig(), mode.path() + "." + action);
+                save();
+                clearPlate(sender, mode);
+                sender.sendMessage(Component.text("已保存" + mode.label + (action.equals("start") ? "起点。" : "终点。") + gate.describe()));
+            }
+            case "checkpoint" -> checkpoints(sender, mode, args);
+            case "npc" -> {
+                require(args.length == 4, "在所需位置执行 npc set，执行 npc remove 移除入口。");
+                require(entrances != null, "Citizens 尚未启用。");
+                if (args[3].equalsIgnoreCase("set")) {
+                    entrances.place(player(sender), mode);
+                    sender.sendMessage(Component.text("已设置" + mode.label + "入口 NPC。"));
+                } else if (args[3].equalsIgnoreCase("remove")) {
+                    entrances.remove(mode);
+                    sender.sendMessage(Component.text("已移除" + mode.label + "入口 NPC。"));
+                } else {
+                    throw new IllegalArgumentException("NPC 操作使用 set 或 remove。");
+                }
+            }
+            case "check" -> check(sender, mode);
+            default -> throw new IllegalArgumentException("管理操作使用 wand、pos1、pos2、start、finish、checkpoint、npc 或 check。");
+        }
+    }
+
+    private void giveWand(Player player, RaceMode mode) {
+        var inventory = player.getInventory();
+        for (ItemStack item : inventory.getContents()) {
+            if (wandMode(item) == mode) {
+                Races.message(player, "你的背包里已有" + mode.label + "选点斧。请拿在主手使用。");
+                return;
+            }
+        }
+        int slot = inventory.firstEmpty();
+        require(slot >= 0, "请先空出一格背包，再领取选点斧。");
+        var wand = new ItemStack(Material.NETHERITE_AXE);
+        wand.editMeta(meta -> {
+            meta.displayName(Component.text(mode.label + "选点斧"));
+            meta.lore(List.of(Component.text(mode == RaceMode.PARKOUR ? "左键或右键点选压力板" : "左键第一角，右键第二角")));
+            meta.getPersistentDataContainer().set(wandKey, PersistentDataType.STRING, mode.id);
+        });
+        inventory.setItem(slot, wand);
+        Races.message(player, "已领取" + mode.label + "选点斧。请拿在主手使用。");
+    }
+
+    private RaceMode wandMode(ItemStack item) {
+        if (item == null || item.getType() != Material.NETHERITE_AXE) {
+            return null;
+        }
+        return switch (item.getPersistentDataContainer().get(wandKey, PersistentDataType.STRING)) {
+            case "elytra" -> RaceMode.ELYTRA;
+            case "iceboat" -> RaceMode.BOAT;
+            case "parkour" -> RaceMode.PARKOUR;
+            case null, default -> null;
+        };
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    void selectWithWand(PlayerInteractEvent event) {
+        var block = event.getClickedBlock();
+        Action action = event.getAction();
+        if (block == null || action != Action.LEFT_CLICK_BLOCK && action != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        Player player = event.getPlayer();
+        RaceMode mode = wandMode(player.getInventory().getItemInMainHand());
+        if (mode == null) {
+            if (wandMode(event.getItem()) != null) {
+                event.setCancelled(true);
+            }
+            return;
+        }
+        event.setCancelled(true);
+        if (event.getHand() != EquipmentSlot.HAND || !player.hasPermission("raceclock.admin")) {
+            return;
+        }
+        if (mode == RaceMode.PARKOUR) {
+            if (!Tag.PRESSURE_PLATES.isTagged(block.getType())) {
+                selectedPlates.remove(player.getUniqueId());
+                Races.message(player, "请点选压力板。跑酷检查点使用金质压力板。");
+                return;
+            }
+            Course.Point point = Course.Point.at(block.getLocation());
+            selectedPlates.put(player.getUniqueId(), point);
+            Races.message(player, "已选择压力板 " + coordinates(point) + "。执行起点、终点或检查点的保存命令。");
+        } else {
+            var target = player.isSneaking() ? block.getRelative(event.getBlockFace()) : block;
+            mark(player, mode, action == Action.LEFT_CLICK_BLOCK, Course.Point.at(target.getLocation()));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    void protectWandClick(BlockBreakEvent event) {
+        if (wandMode(event.getPlayer().getInventory().getItemInMainHand()) != null) {
+            event.setCancelled(true);
+        }
+    }
+
+    private void mark(Player player, RaceMode mode, boolean first, Course.Point point) {
+        var key = new Selector(player.getUniqueId(), mode);
+        Selection old = selections.getOrDefault(key, new Selection(null, null));
+        selections.put(key, first ? new Selection(point, old.second) : new Selection(old.first, point));
+        Races.message(player, mode.label + "已标记角点 " + (first ? "1" : "2") + "，坐标 " + coordinates(point) + "。");
+    }
+
+    private static String coordinates(Course.Point point) {
+        return point.x() + " " + point.y() + " " + point.z();
+    }
+
+    private Course.Gate selection(Player player, RaceMode mode) {
+        if (mode == RaceMode.PARKOUR) {
+            Course.Point picked = selectedPlates.get(player.getUniqueId());
+            if (picked != null) {
+                var world = Bukkit.getWorld(picked.world());
+                require(world != null && Tag.PRESSURE_PLATES.isTagged(world.getBlockAt(picked.x(), picked.y(), picked.z()).getType()),
+                        "选定的压力板现已不可用，请重新点选。");
+                return Course.Gate.bounds(picked, picked);
+            }
+            var block = player.getTargetBlockExact(10);
+            require(block != null && Tag.PRESSURE_PLATES.isTagged(block.getType()), "请用准星对准压力板。");
+            Course.Point point = Course.Point.at(block.getLocation());
+            return Course.Gate.bounds(point, point);
+        }
+        Selection selection = selections.get(new Selector(player.getUniqueId(), mode));
+        require(selection != null && selection.first != null && selection.second != null, "请先用选点斧选两个角，或执行 pos1 和 pos2。");
+        return Course.Gate.bounds(selection.first, selection.second);
+    }
+
+    private void clearPlate(CommandSender sender, RaceMode mode) {
+        if (mode == RaceMode.PARKOUR && sender instanceof Player player) {
+            selectedPlates.remove(player.getUniqueId());
+        }
+    }
+
+    private void checkpoints(CommandSender sender, RaceMode mode, String[] args) {
+        require(args.length >= 4, "检查点操作使用 add、set <编号>、move <原编号> <新编号>、remove <编号> 或 list。");
+        var points = Course.readChecks(plugin.getConfig(), mode);
+        switch (args[3].toLowerCase(Locale.ROOT)) {
+            case "list" -> {
+                showCheckpoints(sender, points);
+                return;
+            }
+            case "add" -> points.add(selection(player(sender), mode));
+            case "set" -> {
+                require(args.length == 5, "用法 checkpoint set <编号>。");
+                points.set(index(args[4], points.size()), selection(player(sender), mode));
+            }
+            case "move" -> {
+                require(args.length == 6, "用法 checkpoint move <原编号> <新编号>。");
+                int old = index(args[4], points.size());
+                int destination = index(args[5], points.size());
+                points.add(destination, points.remove(old));
+            }
+            case "remove" -> {
+                require(args.length == 5, "用法 checkpoint remove <编号>。");
+                points.remove(index(args[4], points.size()));
+            }
+            default -> throw new IllegalArgumentException("检查点操作使用 add、set、move、remove 或 list。");
+        }
+        String path = mode.path() + ".checkpoints";
+        plugin.getConfig().set(path, null);
+        for (int i = 0; i < points.size(); i++) {
+            points.get(i).write(plugin.getConfig(), path + "." + (i + 1));
+        }
+        save();
+        if (args[3].equalsIgnoreCase("add") || args[3].equalsIgnoreCase("set")) {
+            clearPlate(sender, mode);
+        }
+        showCheckpoints(sender, points);
+    }
+
+    private static void showCheckpoints(CommandSender sender, List<Course.Gate> points) {
+        sender.sendMessage(Component.text("共 " + points.size() + " 个检查点。"));
+        for (int i = 0; i < points.size(); i++) {
+            sender.sendMessage(Component.text("检查点 " + (i + 1) + "  " + points.get(i).describe()));
+        }
+    }
+
+    private void check(CommandSender sender, RaceMode mode) {
+        Course course = Course.read(plugin.getConfig(), mode);
+        if (mode == RaceMode.PARKOUR) {
+            require(course.parkourArrival() != null, "起点压力板附近缺少可站立的入口位置。");
+        } else {
+            require(!course.spawns(1, List.of()).isEmpty(), "起点区域没有安全的出生点。");
+        }
+        sender.sendMessage(Component.text(mode.label + "赛道配置有效。起点 " + course.start().describe() + "。"));
+        showCheckpoints(sender, course.checks());
+        sender.sendMessage(Component.text("终点 " + course.finish().describe() + "。"));
+        if (entrances == null || !entrances.exists(mode)) {
+            sender.sendMessage(Component.text("入口 NPC 尚未设置，可用 npc set 建立入口。"));
+        }
+    }
+
+    private void save() {
+        plugin.saveConfig();
+        races.refreshParkour();
+    }
+
+    private static int index(String text, int size) {
+        try {
+            int value = Integer.parseInt(text);
+            require(value > 0 && value <= size, "检查点编号超出范围。");
+            return value - 1;
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("检查点编号必须是整数。");
+        }
+    }
+
+    private static Player player(CommandSender sender) {
+        if (sender instanceof Player player) {
+            return player;
+        }
+        throw new IllegalArgumentException("请在游戏内执行此命令。");
+    }
+
+    private static void require(boolean condition, String text) {
+        if (!condition) {
+            throw new IllegalArgumentException(text);
+        }
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 0) {
+            return List.of();
+        }
+        var values = new ArrayList<String>();
+        if (args.length == 1) {
+            values.addAll(List.of("join", "leave", "return", "solo", "multi", "hud"));
+            if (sender.hasPermission("raceclock.admin")) { values.add("admin"); }
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("join")) {
+            values.addAll(MODES);
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("hud")) {
+            values.addAll(List.of("text", "neon"));
+        } else if (args[0].equalsIgnoreCase("admin") && sender.hasPermission("raceclock.admin")) {
+            if (args.length == 2) {
+                values.addAll(MODES);
+            } else if (args.length == 3) {
+                values.addAll(List.of("wand", "pos1", "pos2", "start", "finish", "checkpoint", "npc", "check"));
+            } else if (args.length == 4 && args[2].equalsIgnoreCase("npc")) {
+                values.addAll(List.of("set", "remove"));
+            } else if (args.length == 4 && args[2].equalsIgnoreCase("checkpoint")) {
+                values.addAll(List.of("add", "set", "move", "remove", "list"));
+            }
+        }
+        String input = args[args.length - 1].toLowerCase(Locale.ROOT);
+        return values.stream().filter(value -> value.startsWith(input)).toList();
+    }
+}
