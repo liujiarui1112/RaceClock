@@ -1,0 +1,5 @@
+hud:
+  # auto uses the client language marker in the combined pack.
+  default: auto
+  players: {}
+courses: {}
